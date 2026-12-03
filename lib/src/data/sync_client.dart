@@ -41,6 +41,7 @@ Map<String, dynamic> buildSyncPayload({
           'author': b.author,
           'chapterIndex': b.chapterIndex,
           'charOffset': b.charOffset,
+          'pageIndex': b.pageIndex,
           'lastReadAt': b.lastReadAt,
           'finished': b.finished,
           'group': b.group,

@@ -958,6 +958,59 @@ class Handler(BaseHTTPRequestHandler):
                 {"Content-Disposition": 'attachment; filename="chapter.cbz"'},
             )
         if path.startswith("/opds/book/"):
+            rest = path[len("/opds/book/"):]
+            m_cb = re.match(r"^([a-f0-9]+)/(\d+)\.cbz$", rest)
+            if m_cb:
+                key, idx_s = m_cb.group(1), int(m_cb.group(2))
+                st0 = load_state(udir)
+                target = next(
+                    (b.get("path") for b in st0.get("books") or []
+                     if chapter_key(b.get("path") or "") == key),
+                    None,
+                )
+                if not target:
+                    return self._json({"error": "not found"}, 404)
+                meta = next((b for b in st0.get("books") or [] if b.get("path") == target), {})
+                try:
+                    data = server_extras.build_cbz_chapter(
+                        udir, target, idx_s, meta.get("title") or "", meta.get("author") or ""
+                    )
+                except ValueError as e:
+                    return self._json({"error": str(e)}, 404)
+                return self._send(
+                    200, data, "application/vnd.comicbook+zip",
+                    {"Content-Disposition": 'attachment; filename="chapter.cbz"'},
+                )
+            m_ch = re.match(r"^([a-f0-9]+)/chapters$", rest)
+            if m_ch:
+                key = m_ch.group(1)
+                st0 = load_state(udir)
+                target = next(
+                    (b.get("path") for b in st0.get("books") or []
+                     if chapter_key(b.get("path") or "") == key),
+                    None,
+                )
+                if not target:
+                    return self._json({"error": "not found"}, 404)
+                base = PUBLIC_URL or ("http://" + (self.headers.get("Host") or "localhost:8090"))
+                body = server_extras.chapter_feed(udir, target, base)
+                return self._send(
+                    200, body,
+                    "application/atom+xml;profile=opds-catalog; charset=utf-8",
+                )
+        if path == "/opds/chapter.txt":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            pth = (q.get("path") or [""])[0]
+            idx_s = (q.get("index") or ["0"])[0]
+            try:
+                text = server_extras.chapter_text(udir, pth, int(idx_s or 0))
+            except Exception as e:
+                return self._json({"error": str(e)}, 404)
+            return self._send(
+                200, text.encode("utf-8"), "text/plain; charset=utf-8",
+                {"Content-Disposition": 'attachment; filename="chapter.txt"'},
+            )
+        if path.startswith("/opds/book/"):
             name = path[len("/opds/book/"):]
             if not (name.endswith(".txt") or name.endswith(".epub") or name.endswith(".cbz")):
                 return self._json({"error": "not found"}, 404)

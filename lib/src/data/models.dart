@@ -283,6 +283,7 @@ class Book {
     this.totalChars = 0,
     this.chapterIndex = 0,
     this.charOffset = 0,
+    this.pageIndex = 0,
     int? addedAt,
     int? lastReadAt,
     this.finished = false,
@@ -327,6 +328,9 @@ class Book {
 
   /// 阅读进度：章节内字符偏移（与排版设置无关）。
   int charOffset;
+
+  /// 漫画：当前页（0 起；文字书恒为 0）。
+  int pageIndex;
 
   int addedAt;
   int lastReadAt;
@@ -446,6 +450,7 @@ class Book {
       totalChars: (json['totalChars'] as num?)?.toInt() ?? 0,
       chapterIndex: (json['chapterIndex'] as num?)?.toInt() ?? 0,
       charOffset: (json['charOffset'] as num?)?.toInt() ?? 0,
+      pageIndex: (json['pageIndex'] as num?)?.toInt() ?? 0,
       addedAt: (json['addedAt'] as num?)?.toInt(),
       lastReadAt: (json['lastReadAt'] as num?)?.toInt(),
       finished: json['finished'] as bool? ?? false,
@@ -474,6 +479,7 @@ class Book {
     'totalChars': totalChars,
     'chapterIndex': chapterIndex,
     'charOffset': charOffset,
+    'pageIndex': pageIndex,
     'addedAt': addedAt,
     'lastReadAt': lastReadAt,
     'finished': finished,

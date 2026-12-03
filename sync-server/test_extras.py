@@ -314,5 +314,33 @@ class SignedImageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ex.build_cbz_chapter(tmp, path, 9, "x", "y")
 
+
+class ChapterFeedTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="yy-chfeed-")
+        self.path = "https://example.com/comic/cf"
+        server.save_state(self.tmp, {
+            "books": [{"path": self.path, "title": "章节书", "lastReadAt": 9}],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        folder = os.path.join(server.chapters_dir(self.tmp), server.chapter_key(self.path))
+        for ch in range(2):
+            d = os.path.join(folder, "%06d" % ch)
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "0000.jpg"), "wb") as f:
+                f.write(b"\xff\xd8\xff\xd9")
+
+    def test_chapter_feed_has_per_chapter_links(self):
+        feed = ex.chapter_feed(self.tmp, self.path, "https://sync.example.com")
+        self.assertIn(":chapters", feed)  # id 里带 chapters
+        self.assertIn("/0.cbz", feed)
+        self.assertIn("/1.cbz", feed)
+        self.assertIn("application/vnd.comicbook+zip", feed)
+
+    def test_book_feed_has_subsection_link(self):
+        feed = ex.opds_feed(self.tmp, "https://sync.example.com")
+        self.assertIn('rel="subsection"', feed)
+        self.assertIn("/chapters", feed)
+
 if __name__ == "__main__":
     unittest.main()

@@ -213,6 +213,8 @@ def opds_feed(udir, base_url, page=1, page_size=50):
             "<author><name>%s</name></author>"
             '<link rel="http://opds-spec.org/image" type="image/jpeg" '
             'href="%s/opds/cover/%s"/>'
+            '<link rel="subsection" type="application/atom+xml;profile=opds-catalog" '
+            'href="%s/opds/book/%s/chapters"/>'
             "%s"
             '<content type="text">%s</content>'
             "</entry>"
@@ -221,6 +223,8 @@ def opds_feed(udir, base_url, page=1, page_size=50):
                 key,
                 updated,
                 _xml_escape(author),
+                _xml_escape(base_url.rstrip("/")),
+                key,
                 _xml_escape(base_url.rstrip("/")),
                 key,
                 acq_links,
@@ -1017,3 +1021,80 @@ def build_cbz_chapter(udir, path, index, title="", author=""):
         )
         z.writestr("ComicInfo.xml", info.encode("utf-8"))
     return buf.getvalue()
+
+# ---------------- 单书章节 OPDS（per-chapter discovery） ----------------
+def chapter_entries(udir, book_path):
+    """目录：优先用 bookmeta 的章节表；没有就用已缓存章节。"""
+    import server
+
+    import server as _srv
+
+    meta = _srv.load_book_meta(udir, book_path) or {}
+    chapters = meta.get("chapters") or []
+    cached = {ch["index"] for ch in _chapters_of(udir, book_path)}
+    comic = {i for i, _imgs in _comic_chapter_images(udir, book_path)}
+    out = []
+    if chapters:
+        for i, c in enumerate(chapters):
+            title = c.get("title") or ("第 %d 章" % (i + 1))
+            out.append({"index": i, "title": title, "cached": i in cached, "comic": i in comic})
+    else:
+        for ch in _chapters_of(udir, book_path):
+            out.append({"index": ch["index"], "title": ch["title"], "cached": True, "comic": False})
+        for i in sorted(comic):
+            if not any(x["index"] == i for x in out):
+                out.append({"index": i, "title": "第 %d 话" % (i + 1), "cached": True, "comic": True})
+    out.sort(key=lambda x: x["index"])
+    return out
+
+
+def chapter_feed(udir, book_path, base_url):
+    import server
+
+    base = base_url.rstrip("/")
+    key = _book_id(book_path)
+    entries = []
+    for c in chapter_entries(udir, book_path):
+        idx = c["index"]
+        if c["comic"]:
+            link = (
+                '<link rel="http://opds-spec.org/acquisition" '
+                'type="application/vnd.comicbook+zip" '
+                'href="%s/opds/book/%s/%d.cbz"/>' % (base, key, idx)
+            )
+        else:
+            link = (
+                '<link rel="http://opds-spec.org/acquisition" type="text/plain" '
+                'href="%s/opds/chapter.txt?path=%s&index=%d"/>'
+                % (base, urllib.parse.quote(book_path, safe=""), idx)
+            )
+        entries.append(
+            "<entry><title>%s</title><id>urn:yingyue:chapter:%s:%d</id>"
+            "<updated>%s</updated>%s</entry>"
+            % (
+                _xml_escape(c["title"]),
+                key,
+                idx,
+                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                link,
+            )
+        )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<feed xmlns="http://www.w3.org/2005/Atom" '
+        'xmlns:opds="http://opds-spec.org/2010/catalog">'
+        "<id>urn:yingyue:book:%s:chapters</id><title>目录</title>"
+        "<updated>%s</updated>%s</feed>"
+        % (
+            key,
+            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "".join(entries),
+        )
+    )
+
+
+def chapter_text(udir, book_path, index):
+    for ch in _chapters_of(udir, book_path):
+        if ch["index"] == int(index):
+            return "%s\n\n%s" % (ch["title"], ch["text"])
+    raise ValueError("这一章还没有缓存正文")

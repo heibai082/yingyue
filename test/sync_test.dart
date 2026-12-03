@@ -462,4 +462,20 @@ void main() {
       expect(book.first.sourceUrl, 'https://src');
     });
   });
+
+
+  test('漫画页码进度：payload 带上 pageIndex，updatePage 生效', () async {
+    store.addOnline(_book('p/page', chapter: 2, lastReadAt: 5));
+    final book = store.byId('p/page')!;
+    store.updatePage(book.id, 3);
+    expect(store.byId('p/page')!.pageIndex, 3);
+
+    final payload = buildSyncPayload(
+      store: store,
+      deviceName: 'test',
+      platform: 'android',
+    );
+    final item = (payload['books'] as List).cast<Map>().first;
+    expect(item['pageIndex'], 3);
+  });
 }

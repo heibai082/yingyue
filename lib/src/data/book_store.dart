@@ -547,6 +547,17 @@ class BookStore extends ChangeNotifier with ReliablePersistence {
     return true;
   }
 
+  /// 漫画页码进度（0 起）。文字书调用无副作用。
+  void updatePage(String id, int page) {
+    final b = byId(id);
+    if (b == null) return;
+    final v = page < 0 ? 0 : page;
+    if (b.pageIndex == v) return;
+    b.pageIndex = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
   Book addOnline(Book book) {
     final existing = onlineByPath(book.path);
     if (existing != null) return existing;

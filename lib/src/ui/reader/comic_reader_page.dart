@@ -49,6 +49,7 @@ class ComicReaderPage extends StatefulWidget {
 class _ComicReaderPageState extends State<ComicReaderPage> {
   final OnlineBookService _service = OnlineBookService();
   final ScrollController _scroll = ScrollController();
+  PageController? _pageController;
 
   late int _chapterIndex;
   List<String> _images = const [];
@@ -114,6 +115,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
     _cacheSaveTimer?.cancel();
     unawaited(_chapterCache.saveTo(_cacheFile));
     _scroll.dispose();
+    _pageController?.dispose();
     _service.dispose();
     _sync.dispose();
     super.dispose();
@@ -198,7 +200,13 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
   /// 出图之后的后台活儿：预热前几页、去掉广告页、把下一话预备好。
   ///
   /// 都不挡当前这一话的显示 —— 这是「打开不转圈」的关键。
+  void _resetPageController() {
+    _pageController?.dispose();
+    _pageController = null;
+  }
+
   void _afterLoaded(Book book, int index, String href, List<String> urls) {
+    _resetPageController();
     widget.store.updateProgress(book.id, chapter: index, offset: 0);
     if (widget.prefs.syncEnabled && widget.prefs.syncCache) {
       unawaited(
@@ -547,8 +555,19 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
         width: size.width,
       );
       final pages = paginateImages(_images, doublePage: doublePage);
+      final book0 = widget.store.byId(widget.bookId);
+      final resume = book0 != null && book0.chapterIndex == _chapterIndex
+          ? book0.pageIndex
+          : 0;
+      _pageController ??= PageController(
+        initialPage: resume.clamp(0, pages.isEmpty ? 0 : pages.length - 1),
+      );
       content = PageView.builder(
+        controller: _pageController,
         reverse: reversePages(rightToLeft: prefs.comicRightToLeft),
+        onPageChanged: (p) {
+          widget.store.updatePage(widget.bookId, p);
+        },
         itemCount: pages.length,
         itemBuilder: (context, p) {
           final urls = pages[p];

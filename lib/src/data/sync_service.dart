@@ -199,6 +199,7 @@ class SyncService {
               : (item['coverUrl'] ?? '').toString(),
           chapters: sorted,
           chapterIndex: idx.clamp(0, sorted.length - 1),
+          pageIndex: (item['pageIndex'] as num?)?.toInt() ?? 0,
           lastReadAt: (item['lastReadAt'] as num?)?.toInt() ?? 0,
         ),
       );

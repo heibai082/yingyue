@@ -545,7 +545,53 @@ function renderImages(urls) {
     img.decoding = 'async';
     img.src = u;
   });
-  box.scrollTop = 0;
+  // 恢复上次阅读到的那一页
+  const start = Number((reader.book && reader.book.pageIndex) || 0);
+  requestAnimationFrame(() => {
+    if (start > 0 && box.children[start]) {
+      box.scrollTop = box.children[start].offsetTop;
+    } else {
+      box.scrollTop = 0;
+    }
+    savePageProgress(box);
+  });
+  let timer = null;
+  box.onscroll = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => savePageProgress(box), 800);
+  };
+}
+
+function currentPageIndex(box) {
+  const mid = box.scrollTop + box.clientHeight / 2;
+  let idx = 0;
+  for (let i = 0; i < box.children.length; i++) {
+    if (box.children[i].offsetTop <= mid) idx = i;
+  }
+  return idx;
+}
+
+function savePageProgress(box) {
+  const b = reader.book;
+  if (!b || !b.path || box.children.length < 2) return;
+  const pageIndex = currentPageIndex(box);
+  if (b.pageIndex === pageIndex) return;
+  b.pageIndex = pageIndex;
+  fetch('/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({
+      books: [{
+        path: b.path,
+        title: b.title || '',
+        chapterIndex: Number(reader.index) || 0,
+        pageIndex,
+        lastReadAt: Date.now(),
+        total: Number(b.total || 0),
+      }],
+    }),
+  }).catch(() => {});
 }
 
 async function loadChapter(index) {
