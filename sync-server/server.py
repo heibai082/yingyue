@@ -684,7 +684,7 @@ class Handler(BaseHTTPRequestHandler):
             doc = urllib.parse.unquote(path[len("/syncs/progress/"):])
             if not server_extras.kosync_auth(self.headers, TOKENS, UI_USER):
                 return self._json({"error": "unauthorized"}, 401)
-            data = server_extras.kosync_get(udir, doc)
+            data = server_extras.kosync_get(user_dir(next(iter(TOKENS.values()))), doc)
             if not data:
                 return self._json({"error": "not found"}, 404)
             return self._json(data)
@@ -1107,10 +1107,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = urllib.parse.urlparse(self.path).path
-        user = self._require_user()
-        if user is None:
-            return
         if path == "/syncs/progress":
+            kdir = user_dir(next(iter(TOKENS.values())))
             if not server_extras.kosync_auth(self.headers, TOKENS, UI_USER):
                 return self._json({"error": "unauthorized"}, 401)
             try:
@@ -1128,8 +1126,11 @@ class Handler(BaseHTTPRequestHandler):
                 "device_id": str(body.get("device_id") or ""),
                 "timestamp": int(time.time()),
             }
-            server_extras.kosync_save(udir, doc, saved)
+            server_extras.kosync_save(kdir, doc, saved)
             return self._json(saved)
+        user = self._require_user()
+        if user is None:
+            return
         if path.startswith("/dav"):
             udir = user_dir(user)
             rel = path[len("/dav"):].lstrip("/")
