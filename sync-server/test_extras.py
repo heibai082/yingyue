@@ -258,5 +258,61 @@ class SettingsOpds2Test(unittest.TestCase):
         self.assertEqual(removed, 3)
         self.assertEqual(len(os.listdir(d)), 2)
 
+
+class ComicCbzTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="yy-cbz-")
+        self.path = "https://example.com/comic/1"
+        server.save_state(self.tmp, {
+            "books": [{"path": self.path, "title": "漫画书", "lastReadAt": 9}],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        folder = os.path.join(server.chapters_dir(self.tmp), server.chapter_key(self.path))
+        for ch in range(2):
+            d = os.path.join(folder, "%06d" % ch)
+            os.makedirs(d, exist_ok=True)
+            for page in range(2):
+                with open(os.path.join(d, "%04d.jpg" % page), "wb") as f:
+                    f.write(b"\xff\xd8\xff\xd9")
+
+    def test_build_cbz(self):
+        data = ex.build_cbz(self.tmp, self.path, "漫画书", "作者")
+        z = zipfile.ZipFile(io.BytesIO(data))
+        names = z.namelist()
+        self.assertIn("ComicInfo.xml", names)
+        self.assertEqual(len([n for n in names if n.endswith(".jpg")]), 4)
+        self.assertIn("<PageCount>4</PageCount>", z.read("ComicInfo.xml").decode("utf-8"))
+
+    def test_opds_lists_comic_with_cbz(self):
+        self.assertTrue(ex.is_comic_book(self.tmp, self.path))
+        feed = ex.opds_feed(self.tmp, "https://sync.example.com")
+        self.assertIn("漫画书", feed)
+        self.assertIn(".cbz", feed)
+        self.assertIn("application/vnd.comicbook+zip", feed)
+
+
+class SignedImageTest(unittest.TestCase):
+    def test_sig_roundtrip_and_expiry(self):
+        exp, sig = ex.make_image_sig("abc/1/2", ttl=60)
+        self.assertTrue(ex.check_image_sig("abc/1/2", exp, sig))
+        self.assertFalse(ex.check_image_sig("abc/1/3", exp, sig))
+        self.assertFalse(ex.check_image_sig("abc/1/2", exp - 120, sig))
+        self.assertFalse(ex.check_image_sig("abc/1/2", exp, "bad"))
+
+    def test_chapter_cbz(self):
+        tmp = tempfile.mkdtemp(prefix="yy-chcbz-")
+        path = "p/ch"
+        folder = os.path.join(server.chapters_dir(tmp), server.chapter_key(path), "000000")
+        os.makedirs(folder, exist_ok=True)
+        for i in range(2):
+            with open(os.path.join(folder, "%04d.jpg" % i), "wb") as f:
+                f.write(b"\xff\xd8\xff\xd9")
+        data = ex.build_cbz_chapter(tmp, path, 0, "第1话", "作者")
+        z = zipfile.ZipFile(io.BytesIO(data))
+        self.assertIn("ComicInfo.xml", z.namelist())
+        self.assertEqual(len([n for n in z.namelist() if n.endswith(".jpg")]), 2)
+        with self.assertRaises(ValueError):
+            ex.build_cbz_chapter(tmp, path, 9, "x", "y")
+
 if __name__ == "__main__":
     unittest.main()

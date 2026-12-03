@@ -239,6 +239,34 @@ async function testPush() {
 $('#smtp-save')?.addEventListener('click', savePushSettings);
 $('#smtp-test')?.addEventListener('click', testPush);
 
+$('#reader-cbz')?.addEventListener('click', async () => {
+  const b = reader.book;
+  if (!b) return;
+  try {
+    const res = await fetch(
+      `/opds/chapter.cbz?path=${encodeURIComponent(b.path)}&index=${reader.index}`,
+      { credentials: 'same-origin' },
+    );
+    if (!res.ok) {
+      let msg = res.status;
+      try { msg = (await res.json()).error || msg; } catch (_) {}
+      toast('下载失败：' + msg);
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = (b.title || 'chapter') + '-' + (reader.index + 1) + '.cbz';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('已开始下载本话');
+  } catch (e) {
+    toast('下载失败：' + e.message);
+  }
+});
 $('#reader-kindle')?.addEventListener('click', async () => {
   const b = reader.book;
   if (!b) return;

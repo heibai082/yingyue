@@ -167,3 +167,10 @@ environment:
 - SMTP 配置存 `data/server_settings.json`（面板值优先于环境变量）
 - `GET /opds2`：OPDS2 JSON（publications + epub/txt/封面链接）
 - 封面缓存启动时按最近 500 张清理；指标每 25 次请求落盘到 `data/metrics.json`
+
+## 签名图片 + 单话 CBZ
+
+- 章节图片 URL 改为**短时签名**：`?exp=...&sig=...`（HMAC-SHA256，默认 24 小时），
+  旧 `?token=` 仍兼容；`/api/img` 同理
+- 单话下载：`GET /opds/chapter.cbz?path=<书页地址>&index=<章号>`（漫画），网页阅读器有「下载本话 CBZ」
+- 整本下载仍是 `/opds/book/<id>.cbz`

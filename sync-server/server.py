@@ -742,6 +742,57 @@ class Handler(BaseHTTPRequestHandler):
             if not data:
                 return self._json({"error": "not found"}, 404)
             return self._json(data)
+        if path.startswith("/api/chapter-image/"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            parts = path[len("/api/chapter-image/"):].split("/")
+            if len(parts) == 3 and server_extras.check_image_sig(
+                "%s/%s/%s" % (parts[0], parts[1], parts[2]),
+                (q.get("exp") or ["0"])[0],
+                (q.get("sig") or [""])[0],
+            ):
+                key, idx, n = parts[0], int(parts[1]), int(parts[2])
+                candidates = []
+                try:
+                    for uname in os.listdir(USERS_DIR):
+                        candidates.append(
+                            os.path.join(USERS_DIR, uname, "chapters", safe_user(key), "%06d" % idx)
+                        )
+                except OSError:
+                    candidates = []
+                candidates.append(os.path.join(chapters_dir(user_dir(next(iter(TOKENS.values())))), safe_user(key), "%06d" % idx))
+                for folder in candidates:
+                    try:
+                        for name in os.listdir(folder):
+                            if name.startswith("%04d." % n):
+                                with open(os.path.join(folder, name), "rb") as f:
+                                    data = f.read()
+                                ctype = "image/jpeg"
+                                if name.endswith(".png"):
+                                    ctype = "image/png"
+                                elif name.endswith(".webp"):
+                                    ctype = "image/webp"
+                                return self._send(
+                                    200, data, ctype,
+                                    {"Cache-Control": "public, max-age=31536000, immutable"},
+                                )
+                    except FileNotFoundError:
+                        continue
+                return self._send(404, b"")
+        if path == "/api/img":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            u = (q.get("u") or [""])[0]
+            ref = (q.get("r") or [""])[0]
+            if u.startswith("http") and server_extras.check_image_sig(
+                u, (q.get("exp") or ["0"])[0], (q.get("sig") or [""])[0]
+            ):
+                try:
+                    data, ctype = server_extras.fetch_remote_bytes(u, ref)
+                    return self._send(
+                        200, data, ctype, {"Cache-Control": "public, max-age=86400"}
+                    )
+                except Exception:
+                    return self._send(502, b"")
+
         user = self._require_user()
         if user is None:
             return
@@ -834,12 +885,18 @@ class Handler(BaseHTTPRequestHandler):
                 data = source_engine.fetch_content(src, url)
             except Exception as e:
                 return self._json({"error": "取正文失败：%s" % e}, 502)
-            token = urllib.parse.quote(self._token())
-            data["images"] = [
-                "/api/img?u=%s&r=%s&token=%s"
-                % (urllib.parse.quote(u, safe=""), urllib.parse.quote(url, safe=""), token)
-                for u in data.get("images") or []
-            ]
+            data["images"] = []
+            for u in data.get("images") or []:
+                exp, sig = server_extras.make_image_sig(u)
+                data["images"].append(
+                    "/api/img?u=%s&r=%s&exp=%d&sig=%s"
+                    % (
+                        urllib.parse.quote(u, safe=""),
+                        urllib.parse.quote(url, safe=""),
+                        exp,
+                        sig,
+                    )
+                )
             return self._json(data)
         if path == "/api/img":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -882,11 +939,30 @@ class Handler(BaseHTTPRequestHandler):
                 200, data, "image/jpeg",
                 {"Cache-Control": "public, max-age=86400"},
             )
+        if path == "/opds/chapter.cbz":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            pth = (q.get("path") or [""])[0]
+            idx_s = (q.get("index") or ["0"])[0]
+            if not pth:
+                return self._json({"error": "missing path"}, 400)
+            st0 = load_state(udir)
+            meta = next((b for b in st0.get("books") or [] if b.get("path") == pth), {})
+            try:
+                data = server_extras.build_cbz_chapter(
+                    udir, pth, int(idx_s or 0), meta.get("title") or "", meta.get("author") or ""
+                )
+            except Exception as e:
+                return self._json({"error": str(e)}, 404)
+            return self._send(
+                200, data, "application/vnd.comicbook+zip",
+                {"Content-Disposition": 'attachment; filename="chapter.cbz"'},
+            )
         if path.startswith("/opds/book/"):
             name = path[len("/opds/book/"):]
-            if not (name.endswith(".txt") or name.endswith(".epub")):
+            if not (name.endswith(".txt") or name.endswith(".epub") or name.endswith(".cbz")):
                 return self._json({"error": "not found"}, 404)
             ep = name.endswith(".epub")
+            cbz = name.endswith(".cbz")
             key = name[:-5] if ep else name[:-4]
             st0 = load_state(udir)
             target = None
@@ -896,6 +972,28 @@ class Handler(BaseHTTPRequestHandler):
                     break
             if not target:
                 return self._json({"error": "not found"}, 404)
+            if cbz:
+                meta = next(
+                    (b for b in st0.get("books") or [] if b.get("path") == target), {}
+                )
+                try:
+                    data = server_extras.build_cbz(
+                        udir, target, meta.get("title") or "", meta.get("author") or ""
+                    )
+                except ValueError as e:
+                    return self._json({"error": str(e)}, 404)
+                server_extras.record_event(
+                    udir,
+                    "download",
+                    {"ts": int(time.time()), "path": target,
+                     "title": meta.get("title") or "", "kind": "cbz"},
+                )
+                return self._send(
+                    200,
+                    data,
+                    "application/vnd.comicbook+zip",
+                    {"Content-Disposition": 'attachment; filename="book.cbz"'},
+                )
             if ep:
                 try:
                     data = server_extras.build_epub(
@@ -971,10 +1069,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "not found"}, 404)
             key = chapter_key(p)
             base = PUBLIC_URL or ""
+            def signed_chapter_image(n):
+                resource = "%s/%d/%d" % (key, idx, n)
+                exp, sig = server_extras.make_image_sig(resource)
+                return "%s/api/chapter-image/%s/%d/%d?exp=%d&sig=%s" % (
+                    base, key, idx, n, exp, sig
+                )
+
             data["images"] = [
-                (u if str(u).startswith("http") else
-                 "%s/api/chapter-image/%s/%d/%d?token=%s"
-                 % (base, key, idx, n, urllib.parse.quote(self._token())))
+                (u if str(u).startswith("http") else signed_chapter_image(n))
                 for n, u in enumerate(data.get("images") or [])
             ]
             return self._json(data)

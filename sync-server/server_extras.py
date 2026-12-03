@@ -191,6 +191,20 @@ def opds_feed(udir, base_url, page=1, page_size=50):
         key = _book_id(path)
         title = b.get("title") or path
         author = b.get("author") or ""
+        base = base_url.rstrip("/")
+        if is_comic_book(udir, path):
+            acq_links = (
+                '<link rel="http://opds-spec.org/acquisition" '
+                'type="application/vnd.comicbook+zip" href="%s/opds/book/%s.cbz"/>'
+                % (base, key)
+            )
+        else:
+            acq_links = (
+                '<link rel="http://opds-spec.org/acquisition" type="text/plain" '
+                'href="%s/opds/book/%s.txt"/>'
+                '<link rel="http://opds-spec.org/acquisition" type="application/epub+zip" '
+                'href="%s/opds/book/%s.epub"/>' % (base, key, base, key)
+            )
         entries.append(
             "<entry>"
             "<title>%s</title>"
@@ -199,10 +213,7 @@ def opds_feed(udir, base_url, page=1, page_size=50):
             "<author><name>%s</name></author>"
             '<link rel="http://opds-spec.org/image" type="image/jpeg" '
             'href="%s/opds/cover/%s"/>'
-            '<link rel="http://opds-spec.org/acquisition" type="text/plain" '
-            'href="%s/opds/book/%s.txt"/>'
-            '<link rel="http://opds-spec.org/acquisition" type="application/epub+zip" '
-            'href="%s/opds/book/%s.epub"/>'
+            "%s"
             '<content type="text">%s</content>'
             "</entry>"
             % (
@@ -212,10 +223,7 @@ def opds_feed(udir, base_url, page=1, page_size=50):
                 _xml_escape(author),
                 _xml_escape(base_url.rstrip("/")),
                 key,
-                _xml_escape(base_url.rstrip("/")),
-                key,
-                _xml_escape(base_url.rstrip("/")),
-                key,
+                acq_links,
                 _xml_escape(b.get("intro") or ""),
             )
         )
@@ -322,7 +330,7 @@ def books_with_content(udir):
     out = []
     for b in st.get("books") or []:
         p = b.get("path") or ""
-        if p and _chapter_entries(udir, p):
+        if p and (_chapter_entries(udir, p) or _comic_chapter_images(udir, p)):
             out.append(b)
     out.sort(key=lambda b: int(b.get("lastReadAt") or 0), reverse=True)
     return out
@@ -873,3 +881,139 @@ def opds2_json(udir, base_url, page_size=50):
     }
 
 load_metrics()
+
+# ---------------- 漫画：CBZ 导出 ----------------
+IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+
+
+def _comic_chapter_images(udir, path):
+    """返回 [(章号, [图片文件...])]，按章号排序。"""
+    import server
+
+    folder = os.path.join(server.chapters_dir(udir), server.chapter_key(path))
+    out = []
+    try:
+        for name in sorted(os.listdir(folder)):
+            m = re.match(r"^(\d+)$", name)
+            if not m:
+                continue
+            chdir = os.path.join(folder, name)
+            if not os.path.isdir(chdir):
+                continue
+            imgs = sorted(
+                os.path.join(chdir, f)
+                for f in os.listdir(chdir)
+                if f.lower().endswith(IMG_EXTS)
+            )
+            if imgs:
+                out.append((int(m.group(1)), imgs))
+    except OSError:
+        pass
+    return out
+
+
+def is_comic_book(udir, path):
+    return bool(_comic_chapter_images(udir, path))
+
+
+def build_cbz(udir, path, title="", author=""):
+    """把已缓存图片按章顺序打成 CBZ，附 ComicInfo.xml。"""
+    import io as _io
+    import zipfile
+
+    chapters = _comic_chapter_images(udir, path)
+    if not chapters:
+        raise ValueError("这本书还没有缓存漫画图片")
+    buf = _io.BytesIO()
+    page = 0
+    with zipfile.ZipFile(buf, "w") as z:
+        for ch_index, imgs in chapters:
+            for i, img in enumerate(imgs):
+                page += 1
+                ext = os.path.splitext(img)[1].lower() or ".jpg"
+                name = "%04d_%03d%s" % (ch_index + 1, i + 1, ext)
+                with open(img, "rb") as f:
+                    z.writestr(name, f.read(), compress_type=zipfile.ZIP_STORED)
+        info = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            "<ComicInfo><Title>%s</Title><Writer>%s</Writer>"
+            "<PageCount>%d</PageCount><Series>%s</Series></ComicInfo>"
+            % (_xhtml_escape(title), _xhtml_escape(author), page, _xhtml_escape(title))
+        )
+        z.writestr("ComicInfo.xml", info.encode("utf-8"))
+    return buf.getvalue()
+
+# ---------------- 签名图片 token（短时有效，替代长期令牌） ----------------
+def _sign_secret():
+    import server
+
+    env = os.environ.get("SIGN_SECRET", "").strip()
+    if env:
+        return env.encode("utf-8")
+    path = os.path.join(server.DATA_DIR, "sign_secret")
+    try:
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                data = f.read().strip()
+            if data:
+                return data
+        secret = os.urandom(32).hex().encode("ascii")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(secret)
+        return secret
+    except Exception:
+        return b"yingyue-fallback-secret"
+
+
+def make_image_sig(resource, ttl=86400):
+    """返回 (exp, sig)；resource 是图片的稳定标识（如 key/idx/n 或远程 URL）。"""
+    exp = int(time.time()) + int(ttl)
+    import hashlib
+    import hmac
+
+    msg = ("%s|%d" % (resource, exp)).encode("utf-8")
+    sig = hmac.new(_sign_secret(), msg, hashlib.sha256).hexdigest()[:32]
+    return exp, sig
+
+
+def check_image_sig(resource, exp, sig):
+    try:
+        exp = int(exp)
+    except Exception:
+        return False
+    if exp < int(time.time()):
+        return False
+    import hashlib
+    import hmac
+
+    msg = ("%s|%d" % (resource, exp)).encode("utf-8")
+    want = hmac.new(_sign_secret(), msg, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(want, str(sig or ""))
+
+
+# ---------------- 单话 CBZ ----------------
+def build_cbz_chapter(udir, path, index, title="", author=""):
+    import io as _io
+    import zipfile
+
+    chapters = dict(_comic_chapter_images(udir, path))
+    imgs = chapters.get(int(index)) or []
+    if not imgs:
+        raise ValueError("这一话还没有缓存图片")
+    buf = _io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        page = 0
+        for i, img in enumerate(imgs):
+            page += 1
+            ext = os.path.splitext(img)[1].lower() or ".jpg"
+            with open(img, "rb") as f:
+                z.writestr("%04d%s" % (i + 1, ext), f.read(), compress_type=zipfile.ZIP_STORED)
+        info = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            "<ComicInfo><Title>%s</Title><Writer>%s</Writer>"
+            "<PageCount>%d</PageCount><Series>%s</Series><Number>%d</Number></ComicInfo>"
+            % (_xhtml_escape(title), _xhtml_escape(author), page, _xhtml_escape(title), int(index) + 1)
+        )
+        z.writestr("ComicInfo.xml", info.encode("utf-8"))
+    return buf.getvalue()
