@@ -125,6 +125,7 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
   Future<void> _search({bool force = false}) async {
     // 这一轮要搜的源：漫画书只搜漫画源，避免搜出一堆同名同人文
     final wantComic = _wantComic;
+    await SourceMarkStore.instance.ensureLoaded();
     final pool = widget.sourceStore.enabled
         .where((s) => wantComic ? s.isComic : s.isText)
         .toList();
@@ -140,6 +141,12 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
           final src = widget.sourceStore.byUrl(cc.sourceUrl);
           if (src == null) continue;
           if (src.isComic != wantComic) continue; // 只留同一类的缓存
+          if (SourceMarkStore.instance.isBlockedForBook(
+            widget.book.id,
+            src.bookSourceUrl,
+          )) {
+            continue;
+          }
           list.add(
             _Candidate(
               src,
@@ -218,6 +225,12 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
             for (final b in r.books) {
               final url = (b.bookUrl ?? '').trim();
               if (url.isEmpty) continue;
+              if (SourceMarkStore.instance.isBlockedForBook(
+                widget.book.id,
+                r.source.bookSourceUrl,
+              )) {
+                continue;
+              }
               if (!seen.add('${r.source.bookSourceUrl}|$url')) continue;
               final score = bookRelevanceScore(b, widget.book.title);
               // 只收与书名 / 作者沾边的候选，避免展示无关书
@@ -291,13 +304,13 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
     final action = await showDialog<String>(
       context: context,
       builder: (dCtx) => AlertDialog(
-        title: Text('书源标记 · '),
+        title: Text('书源标记 · ${c.source.bookSourceName}'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              '标记后会一直提醒你，下次换源看到这个源就知道别点了。',
+              '标记后：**这本书**换源时不再出现这个源；其他书仍会给出提醒。',
               style: TextStyle(fontSize: 12),
             ),
             const SizedBox(height: 10),
@@ -332,9 +345,15 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
     );
     if (action == 'mark') {
       await SourceMarkStore.instance.mark(url, ctrl.text);
+      await SourceMarkStore.instance.blockForBook(
+        widget.book.id,
+        url,
+        ctrl.text,
+      );
       if (mounted) setState(() {});
     } else if (action == 'unmark') {
       await SourceMarkStore.instance.unmark(url);
+      await SourceMarkStore.instance.unblockForBook(widget.book.id, url);
       if (mounted) setState(() {});
     }
   }
