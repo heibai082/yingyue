@@ -43,6 +43,10 @@ class _Candidate {
   final int score;
   final int order;
 
+  /// 目录验证结果：null=还没验证；>=0=可用（章节数）；-1=打不开
+  int? chapters;
+  bool get verifiedOk => (chapters ?? -1) >= 0;
+
   String get name => (book.name ?? '').trim();
   String get author => (book.author ?? '').trim();
   String get url => (book.bookUrl ?? '').trim();
@@ -109,8 +113,6 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
     super.initState();
     _bootstrap();
   }
-
-
 
   OnlineRepo? _repo;
   Future<void> _bootstrap() async {
@@ -188,9 +190,7 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
         if (!mounted) return;
         setState(() {
           _searching = false;
-          _error = wantComic
-              ? '没有启用的漫画源：先导入/启用一个「类型：图片」的书源'
-              : '没有启用的小说源';
+          _error = wantComic ? '没有启用的漫画源：先导入/启用一个「类型：图片」的书源' : '没有启用的小说源';
         });
         return;
       }
@@ -202,7 +202,7 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
       final seen = <String>{};
       var good = 0;
       // 兜底：25 秒还没搜完，就先展示已经找到的，别让用户干等
-      final deadline = Timer(const Duration(seconds: 25), () {
+      final deadline = Timer(const Duration(seconds: 45), () {
         if (mounted && _searching) {
           _stopped = true;
           repo.cancel();
@@ -229,20 +229,16 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
               good++;
             }
             if (good > 0) {
-              _candidates = [..._candidates]
-                ..sort((a, b) => b.score.compareTo(a.score));
+              _candidates = [..._candidates]..sort(_compareCandidates);
             }
           }
           _found = _candidates.length;
           setState(() {});
-          // 够换源用了就别再拿死源浪费时间
-          if (good >= 6) {
-            _stopped = true;
-            repo.cancel();
-          }
         },
       );
       deadline.cancel();
+      // 搜完先别急着收工：逐个验证目录能不能打开，避免「搜出来一堆坏源」
+      await _verifyCandidates();
       _ticker?.cancel();
       if (!mounted) return;
       setState(() {
@@ -341,6 +337,49 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
       await SourceMarkStore.instance.unmark(url);
       if (mounted) setState(() {});
     }
+  }
+
+  /// 并发验证候选（最多 12 个，2 并发，单个 8s）：目录能打开才算可用。
+  Future<void> _verifyCandidates() async {
+    final todo = _candidates
+        .where((c) => c.chapters == null && c.url.isNotEmpty)
+        .take(12)
+        .toList();
+    if (todo.isEmpty) return;
+    var next = 0;
+    final service = OnlineBookService();
+    Future<void> worker() async {
+      while (true) {
+        if (!mounted) return;
+        final i = next++;
+        if (i >= todo.length) return;
+        final c = todo[i];
+        try {
+          final info = await service
+              .fetchInfo(c.source, c.url)
+              .timeout(const Duration(seconds: 8));
+          c.chapters = info.chapters.length;
+        } catch (_) {
+          c.chapters = -1;
+        }
+        if (!mounted) return;
+        _candidates = [..._candidates]..sort(_compareCandidates);
+        setState(() {});
+      }
+    }
+
+    final n = todo.length < 2 ? todo.length : 2;
+    await Future.wait(List.generate(n, (_) => worker()));
+  }
+
+  static int _compareCandidates(_Candidate a, _Candidate b) {
+    final av = a.chapters == null ? 0 : (a.chapters! >= 0 ? 2 : 1);
+    final bv = b.chapters == null ? 0 : (b.chapters! >= 0 ? 2 : 1);
+    if (av != bv) return bv.compareTo(av); // 可用 > 未验证 > 打不开
+    if (av == 2 && a.chapters != b.chapters) {
+      return (b.chapters ?? 0).compareTo(a.chapters ?? 0); // 章多的优先
+    }
+    return b.score.compareTo(a.score);
   }
 
   Future<void> _pick(int index) async {
@@ -443,7 +482,9 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
                     icon: Icon(
                       Icons.refresh_rounded,
                       size: 18,
-                      color: _fromCache ? scheme.primary : scheme.onSurfaceVariant,
+                      color: _fromCache
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -456,7 +497,10 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
                 children: [
                   Text(
                     '搜哪类源：',
-                    style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                   const SizedBox(width: 6),
                   for (final (mode, label) in const [
@@ -467,7 +511,10 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
-                        label: Text(label, style: const TextStyle(fontSize: 11)),
+                        label: Text(
+                          label,
+                          style: const TextStyle(fontSize: 11),
+                        ),
                         selected: _kind == mode,
                         visualDensity: VisualDensity.compact,
                         onSelected: _searching
@@ -486,7 +533,11 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
                 child: Row(
                   children: [
-                    Icon(Icons.history_rounded, size: 13, color: scheme.primary),
+                    Icon(
+                      Icons.history_rounded,
+                      size: 13,
+                      color: scheme.primary,
+                    ),
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
@@ -632,8 +683,23 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
                                 : scheme.onSurfaceVariant,
                           ),
                         ),
-                        if (SourceMarkStore.instance
-                            .isMarked(c.source.bookSourceUrl)) ...[
+                        if (c.chapters != null) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            c.chapters! >= 0
+                                ? '目录可用 · ${c.chapters} 章'
+                                : '这个源打不开（目录失败）',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: c.chapters! >= 0
+                                  ? scheme.primary
+                                  : scheme.error,
+                            ),
+                          ),
+                        ],
+                        if (SourceMarkStore.instance.isMarked(
+                          c.source.bookSourceUrl,
+                        )) ...[
                           const SizedBox(height: 3),
                           Row(
                             children: [
