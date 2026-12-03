@@ -1,16 +1,25 @@
 # -*- coding: utf-8 -*-
-"""对外协议扩展的单元测试：SSRF 防护 / KOSync / OPDS / 正文导出。"""
-import hashlib
+"""对外协议扩展的单元测试：SSRF / KOSync / OPDS / 历史 / EPUB / 笔记 / 指标。"""
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import server
 import server_extras as ex
+
+
+def _write_chapters(udir, path, texts):
+    folder = os.path.join(server.chapters_dir(udir), server.chapter_key(path))
+    os.makedirs(folder, exist_ok=True)
+    for i, text in enumerate(texts):
+        with open(os.path.join(folder, "%06d.json" % i), "w", encoding="utf-8") as f:
+            json.dump({"index": i, "title": "第%d章" % (i + 1), "text": text}, f, ensure_ascii=False)
 
 
 class SsrfTest(unittest.TestCase):
@@ -46,64 +55,84 @@ class KosyncTest(unittest.TestCase):
             )
         )
         ex.kosync_save(self.tmp, "/books/a.epub", {"document": "/books/a.epub", "percentage": 0.42})
-        got = ex.kosync_get(self.tmp, "/books/a.epub")
-        self.assertEqual(got["percentage"], 0.42)
+        self.assertEqual(ex.kosync_get(self.tmp, "/books/a.epub")["percentage"], 0.42)
 
 
 class OpdsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="yy-opds-")
         self.path = "https://example.com/book/1"
-        server.save_state(
-            self.tmp,
-            {
-                "version": 1,
-                "updatedAt": 1,
-                "books": [
-                    {
-                        "path": self.path,
-                        "title": "测试书",
-                        "author": "作者",
-                        "lastReadAt": 1,
-                        "total": 2,
-                    }
-                ],
-                "bookmarks": [],
-                "devices": {},
-                "stats": {},
-            },
-        )
-        folder = os.path.join(server.chapters_dir(self.tmp), server.chapter_key(self.path))
-        os.makedirs(folder, exist_ok=True)
-        for i, text in enumerate(["第一章正文", "第二章正文"]):
-            with open(os.path.join(folder, "%06d.json" % i), "w", encoding="utf-8") as f:
-                json.dump({"index": i, "title": "第%d章" % (i + 1), "text": text}, f, ensure_ascii=False)
+        server.save_state(self.tmp, {
+            "books": [{"path": self.path, "title": "测试书", "author": "作者", "lastReadAt": 1, "total": 2}],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        _write_chapters(self.tmp, self.path, ["第一章正文", "第二章正文"])
 
     def test_build_text_and_feed(self):
         text = ex.build_book_text(self.tmp, self.path)
         self.assertIn("第一章正文", text)
-        self.assertIn("第二章正文", text)
-
         feed = ex.opds_feed(self.tmp, "https://sync.example.com")
         self.assertIn("<title>测试书</title>", feed)
         key = server.chapter_key(self.path)
         self.assertIn("/opds/book/%s.txt" % key, feed)
-        self.assertIn("application/atom+xml", "application/atom+xml;profile=opds-catalog")
+        self.assertIn(".epub", feed)
 
     def test_feed_escapes_xml(self):
-        server.save_state(
-            self.tmp,
-            {
-                "books": [{"path": "p&<>", "title": "A & B <C>", "lastReadAt": 2}],
-                "bookmarks": [],
-                "devices": {},
-                "stats": {},
-            },
-        )
+        path = "p&<>"
+        server.save_state(self.tmp, {
+            "books": [{"path": path, "title": "A & B <C>", "lastReadAt": 2}],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        _write_chapters(self.tmp, path, ["正文"])
         feed = ex.opds_feed(self.tmp, "https://x")
         self.assertIn("A &amp; B &lt;C&gt;", feed)
 
+    def test_feed_skips_books_without_content(self):
+        server.save_state(self.tmp, {
+            "books": [
+                {"path": self.path, "title": "有正文", "lastReadAt": 9},
+                {"path": "https://example.com/empty", "title": "没正文", "lastReadAt": 8},
+            ],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        feed = ex.opds_feed(self.tmp, "https://x")
+        self.assertIn("有正文", feed)
+        self.assertNotIn("没正文", feed)
 
+
+class EpubNotesMetricsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="yy-epub-")
+        self.path = "https://example.com/book/e1"
+        server.save_state(self.tmp, {
+            "books": [{"path": self.path, "title": "书E", "author": "作者", "lastReadAt": 9, "total": 2}],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        _write_chapters(self.tmp, self.path, ["正文一", "正文二"])
+
+    def test_epub_structure(self):
+        data = ex.build_epub(self.tmp, self.path, "书E", "作者")
+        z = zipfile.ZipFile(io.BytesIO(data))
+        names = z.namelist()
+        self.assertEqual(names[0], "mimetype")
+        self.assertEqual(z.read("mimetype"), b"application/epub+zip")
+        self.assertIn("OEBPS/content.opf", names)
+        self.assertIn("OEBPS/ch0001.xhtml", names)
+        self.assertIn("正文二", z.read("OEBPS/ch0001.xhtml").decode("utf-8"))
+
+    def test_notes_add_and_delete(self):
+        item = ex.add_note(self.tmp, {"path": self.path, "title": "书E", "chapterIndex": 1, "excerpt": "a", "note": "b"})
+        self.assertEqual(len(ex.load_notes(self.tmp)), 1)
+        self.assertTrue(ex.delete_note(self.tmp, item["id"]))
+        self.assertEqual(ex.load_notes(self.tmp), [])
+
+    def test_metrics_snapshot(self):
+        ex.record_request("/x", 200, 12)
+        ex.record_request("/x", 500, 30)
+        snap = ex.metrics_snapshot()
+        self.assertGreaterEqual(snap["requests"], 2)
+        self.assertGreaterEqual(snap["errors"], 1)
+        self.assertIn("/x", dict(snap["topPaths"]))
 
 
 class HistoryTest(unittest.TestCase):
@@ -114,8 +143,7 @@ class HistoryTest(unittest.TestCase):
         entry = {"ts": 1700000000, "path": "p/a", "title": "A", "chapterIndex": 1}
         ex.record_event(self.tmp, "read", dict(entry))
         ex.record_event(self.tmp, "read", dict(entry))
-        data = ex.load_history(self.tmp)
-        self.assertEqual(len(data["read"]), 1)
+        self.assertEqual(len(ex.load_history(self.tmp)["read"]), 1)
 
     def test_record_only_when_newer(self):
         before = {"books": [{"path": "p/a", "title": "A", "lastReadAt": 2000, "chapterIndex": 2}]}

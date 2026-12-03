@@ -165,6 +165,8 @@ def check_login(username, password):
 
 LOCK = threading.Lock()
 LOGIN_FAILS = {}  # ip -> [count, first_ts]
+RATE_LIMIT = {}  # token -> [count, window_start]
+RATE_PER_MIN = int(os.environ.get("RATE_PER_MIN", "120"))
 MAX_POST_BYTES = 64 * 1024 * 1024
 STARTED_AT = time.time()
 
@@ -563,6 +565,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PROPFIND, MKCOL")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
+        try:
+            server_extras.record_request(
+                urllib.parse.urlparse(self.path).path,
+                code,
+                (time.time() - getattr(self, "_t0", time.time())) * 1000,
+            )
+        except Exception:
+            pass
         self.end_headers()
         if body:
             self.wfile.write(body)
@@ -646,6 +656,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(204, b"")
 
     def do_GET(self):
+        self._t0 = time.time()
         path = urllib.parse.urlparse(self.path).path
         if path in ("/", "/index.html"):
             return self._static("index.html", "text/html; charset=utf-8")
@@ -681,6 +692,10 @@ class Handler(BaseHTTPRequestHandler):
             if not u:
                 return self._json({"error": "unauthorized"}, 401)
             return self._json({"user": u, "role": self._role()})
+        if path == "/api/metrics":
+            if self._role() == "guest":
+                return self._json({"error": "forbidden"}, 403)
+            return self._json(server_extras.metrics_snapshot())
         if path == "/api/health":
             return self._json({"ok": True, "uptime": int(time.time() - STARTED_AT), "version": SYNC_VERSION})
         if path == "/api/config":
@@ -696,6 +711,12 @@ class Handler(BaseHTTPRequestHandler):
             if not u:
                 return self._json({"error": "unauthorized"}, 401)
             return self._json({"authorized": "OK"})
+        if path.startswith("/notes/") and path not in ("/notes",):
+            if not self._require_editor():
+                return
+            nid = urllib.parse.unquote(path[len("/notes/"):])
+            ok = server_extras.delete_note(udir, nid)
+            return self._json({"ok": ok})
         if path.startswith("/syncs/progress/"):
             doc = urllib.parse.unquote(path[len("/syncs/progress/"):])
             if not server_extras.kosync_auth(self.headers, TOKENS, UI_USER):
@@ -710,6 +731,13 @@ class Handler(BaseHTTPRequestHandler):
         udir = user_dir(user)
         if path == "/api/whoami":
             return self._json({"user": user, "publicUrl": PUBLIC_URL or None})
+        if path == "/notes":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            pth = (q.get("path") or [""])[0]
+            items = server_extras.load_notes(udir)
+            if pth:
+                items = [x for x in items if x.get("path") == pth]
+            return self._json({"items": items})
         if path == "/api/history":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             kind = (q.get("type") or ["read"])[0]
@@ -817,9 +845,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, body, "application/atom+xml;profile=opds-catalog; charset=utf-8")
         if path.startswith("/opds/book/"):
             name = path[len("/opds/book/"):]
-            if not name.endswith(".txt"):
+            if not (name.endswith(".txt") or name.endswith(".epub")):
                 return self._json({"error": "not found"}, 404)
-            key = name[:-4]
+            ep = name.endswith(".epub")
+            key = name[:-5] if ep else name[:-4]
             st0 = load_state(udir)
             target = None
             for b in st0.get("books") or []:
@@ -828,6 +857,27 @@ class Handler(BaseHTTPRequestHandler):
                     break
             if not target:
                 return self._json({"error": "not found"}, 404)
+            if ep:
+                try:
+                    data = server_extras.build_epub(
+                        udir,
+                        target,
+                        next((b.get("title") or "" for b in st0.get("books") or [] if b.get("path") == target), ""),
+                        next((b.get("author") or "" for b in st0.get("books") or [] if b.get("path") == target), ""),
+                    )
+                except ValueError as e:
+                    return self._json({"error": str(e)}, 404)
+                server_extras.record_event(
+                    udir,
+                    "download",
+                    {"ts": int(time.time()), "path": target,
+                     "title": next((b.get("title") or "" for b in st0.get("books") or [] if b.get("path") == target), ""),
+                     "kind": "epub"},
+                )
+                return self._send(
+                    200, data, "application/epub+zip",
+                    {"Content-Disposition": 'attachment; filename="book.epub"'},
+                )
             try:
                 text = server_extras.build_book_text(udir, target)
             except ValueError as e:
@@ -957,6 +1007,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
     def do_POST(self):
+        self._t0 = time.time()
         path = urllib.parse.urlparse(self.path).path
         try:
             if int(self.headers.get("Content-Length") or 0) > MAX_POST_BYTES:
@@ -1051,6 +1102,15 @@ class Handler(BaseHTTPRequestHandler):
         if user is None:
             return
         udir = user_dir(user)
+        tok = self._token() or self._sid()
+        now_r = time.time()
+        rec_r = RATE_LIMIT.get(tok)
+        if rec_r and now_r - rec_r[1] < 60:
+            if rec_r[0] >= RATE_PER_MIN:
+                return self._json({"error": "请求太频繁"}, 429)
+            rec_r[0] += 1
+        else:
+            RATE_LIMIT[tok] = [1, now_r]
         if path in ("/api/state", "/api/chapters", "/api/sources", "/api/settings", "/api/books", "/api/ui/account", "/api/ui/token"):
             if not self._require_editor():
                 return
@@ -1071,6 +1131,36 @@ class Handler(BaseHTTPRequestHandler):
                 "books": len(merged.get("books", [])),
                 "bookmarks": len(merged.get("bookmarks", [])),
             })
+        if path == "/api/push/kindle":
+            if not self._require_editor():
+                return
+            try:
+                body = json.loads(self._body().decode("utf-8-sig") or "{}")
+                target = str(body.get("path") or "")
+                to = str(body.get("to") or os.environ.get("KINDLE_TO", ""))
+                st0 = load_state(udir)
+                meta = next((b for b in st0.get("books") or [] if b.get("path") == target), {})
+                data = server_extras.build_epub(
+                    udir, target, meta.get("title") or "", meta.get("author") or ""
+                )
+                server_extras.send_to_kindle(data, "yingyue.epub", to)
+                server_extras.record_event(
+                    udir, "download",
+                    {"ts": int(time.time()), "path": target,
+                     "title": meta.get("title") or "", "kind": "kindle"},
+                )
+                return self._json({"ok": True})
+            except Exception as e:
+                return self._json({"error": str(e)}, 400)
+        if path == "/notes":
+            if not self._require_editor():
+                return
+            try:
+                body = json.loads(self._body().decode("utf-8-sig") or "{}")
+                item = server_extras.add_note(udir, body)
+                return self._json({"ok": True, "item": item})
+            except Exception as e:
+                return self._json({"error": str(e)}, 400)
         if path == "/api/books":
             try:
                 payload = json.loads(self._body().decode("utf-8-sig") or "{}")
@@ -1179,6 +1269,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
     def do_PUT(self):
+        self._t0 = time.time()
         path = urllib.parse.urlparse(self.path).path
         if path == "/syncs/progress":
             kdir = user_dir(next(iter(TOKENS.values())))
@@ -1218,6 +1309,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"error": "not found"}, 404)
 
     def do_DELETE(self):
+        self._t0 = time.time()
         path = urllib.parse.urlparse(self.path).path
         user = self._require_user()
         if user is None:

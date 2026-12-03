@@ -144,3 +144,12 @@ environment:
 - **KOSync 进度**：`GET /users/auth`、`PUT /syncs/progress`、`GET /syncs/progress/<document>`
   - 头：`x-auth-user: md5(账号)`、`x-auth-key: md5(令牌)`（账号可用面板账号或令牌名）
 - **安全**：抓图统一走 SSRF 防护（禁止内网/环回/链路本地）；登录失败 5 次锁 10 分钟；POST 上限 64MB
+
+## EPUB / Kindle 推送 / 笔记 / 指标
+
+- **EPUB**：`GET /opds/book/<id>.epub`（用已缓存章节生成最小 EPUB2，含导航）
+- **Kindle 推送**：`POST /api/push/kindle {"path": "...", "to": "xxx@kindle.com"}`（管理员）
+  - 需要配置 `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM`（465 走 SSL，其它端口 STARTTLS）
+- **笔记/标注**：`GET /notes?path=`、`POST /notes`、`DELETE /notes/<id>`（访客只读）
+- **指标**：`GET /api/metrics`（请求数、错误数、状态码分布、Top 路径、P95）
+- **访问码**：`ACCESS_CODE` 环境变量，非空时面板可用访问码登录（只读 guest）

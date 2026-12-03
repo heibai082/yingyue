@@ -181,14 +181,7 @@ def build_book_text(udir, book_path):
 
 
 def opds_feed(udir, base_url, page=1, page_size=50):
-    import server
-
-    st = server.load_state(udir)
-    books = sorted(
-        st.get("books") or [],
-        key=lambda b: int(b.get("lastReadAt") or 0),
-        reverse=True,
-    )
+    books = books_with_content(udir)
     start = max(0, (page - 1) * page_size)
     chunk = books[start : start + page_size]
     updated = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -206,6 +199,8 @@ def opds_feed(udir, base_url, page=1, page_size=50):
             "<author><name>%s</name></author>"
             '<link rel="http://opds-spec.org/acquisition" type="text/plain" '
             'href="%s/opds/book/%s.txt"/>'
+            '<link rel="http://opds-spec.org/acquisition" type="application/epub+zip" '
+            'href="%s/opds/book/%s.epub"/>'
             "<content type=\"text\">%s</content>"
             "</entry>"
             % (
@@ -213,6 +208,8 @@ def opds_feed(udir, base_url, page=1, page_size=50):
                 key,
                 updated,
                 _xml_escape(author),
+                _xml_escape(base_url.rstrip("/")),
+                key,
                 _xml_escape(base_url.rstrip("/")),
                 key,
                 _xml_escape(b.get("intro") or ""),
@@ -307,3 +304,245 @@ def record_read_if_newer(udir, before, after):
                 "device": b.get("device") or "",
             },
         )
+
+# ---------------- 书库导出（EPUB） ----------------
+def _chapter_entries(udir, path):
+    return _chapters_of(udir, path)
+
+
+def books_with_content(udir):
+    """只返回「至少有一章正文」的书（OPDS 不该列空书）。"""
+    import server
+
+    st = server.load_state(udir)
+    out = []
+    for b in st.get("books") or []:
+        p = b.get("path") or ""
+        if p and _chapter_entries(udir, p):
+            out.append(b)
+    out.sort(key=lambda b: int(b.get("lastReadAt") or 0), reverse=True)
+    return out
+
+
+def _xhtml_escape(text):
+    return (
+        str(text or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def build_epub(udir, path, title="", author=""):
+    """用已缓存章节拼一个最小可用 EPUB 2。"""
+    import zipfile
+
+    chapters = _chapter_entries(udir, path)
+    if not chapters:
+        raise ValueError("这本书还没有缓存正文")
+
+    book_id = hashlib.sha1(path.encode("utf-8")).hexdigest()
+    files = {}
+    files["mimetype"] = b"application/epub+zip"
+    files["META-INF/container.xml"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+        'media-type="application/oebps-package+xml"/></rootfiles></container>'
+    ).encode("utf-8")
+
+    manifest = []
+    spine = []
+    nav = []
+    for i, ch in enumerate(chapters):
+        fname = "ch%04d.xhtml" % i
+        body = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>%s</title></head>'
+            "<body><h2>%s</h2><p>%s</p></body></html>"
+            % (
+                _xhtml_escape(ch["title"]),
+                _xhtml_escape(ch["title"]),
+                _xhtml_escape(ch["text"]).replace("\n", "</p><p>"),
+            )
+        )
+        files["OEBPS/" + fname] = body.encode("utf-8")
+        manifest.append(
+            '<item id="c%d" href="%s" media-type="application/xhtml+xml"/>' % (i, fname)
+        )
+        spine.append('<itemref idref="c%d"/>' % i)
+        nav.append(
+            '<li><a href="%s">%s</a></li>' % (fname, _xhtml_escape(ch["title"]))
+        )
+
+    files["OEBPS/nav.xhtml"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml" '
+        'xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目录</title></head>'
+        '<body><nav epub:type="toc"><h1>目录</h1><ol>%s</ol></nav></body></html>'
+        % "".join(nav)
+    ).encode("utf-8")
+
+    files["OEBPS/content.opf"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="bid">'
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        '<dc:title>%s</dc:title><dc:creator>%s</dc:creator>'
+        '<dc:identifier id="bid">urn:yingyue:%s</dc:identifier><dc:language>zh</dc:language>'
+        "</metadata><manifest>"
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml"/>'
+        "%s</manifest><spine>%s</spine></package>"
+        % (
+            _xhtml_escape(title or path),
+            _xhtml_escape(author),
+            book_id,
+            "".join(manifest),
+            "".join(spine),
+        )
+    ).encode("utf-8")
+
+    import io
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        # mimetype 必须第一个、不压缩
+        z.writestr("mimetype", files.pop("mimetype"), compress_type=zipfile.ZIP_STORED)
+        for name, data in files.items():
+            z.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
+
+
+# ---------------- Kindle 推送 ----------------
+def smtp_configured():
+    return bool(os.environ.get("SMTP_HOST") and os.environ.get("SMTP_FROM"))
+
+
+def send_to_kindle(data, filename, to_addr):
+    """把 EPUB 作为附件发到 Kindle 邮箱（SMTP 配置走环境变量）。"""
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+
+    if not smtp_configured():
+        raise ValueError("还没配置 SMTP_HOST / SMTP_FROM")
+    if not to_addr or "@" not in to_addr:
+        raise ValueError("收件地址不对")
+    host = os.environ["SMTP_HOST"]
+    port = int(os.environ.get("SMTP_PORT", "465"))
+    user = os.environ.get("SMTP_USER", "")
+    pwd = os.environ.get("SMTP_PASS", "")
+    sender = os.environ["SMTP_FROM"]
+
+    msg = EmailMessage()
+    msg["From"] = sender
+    msg["To"] = to_addr
+    msg["Subject"] = os.environ.get("SMTP_SUBJECT", "嘤阅推送")
+    msg.set_content("由嘤阅同步服务推送，附件为 EPUB。")
+    msg.add_attachment(
+        data,
+        maintype="application",
+        subtype="epub+zip",
+        filename=filename,
+    )
+    ctx = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=30, context=ctx) as s:
+            if user:
+                s.login(user, pwd)
+            s.send_message(msg)
+    else:
+        with smtplib.SMTP(host, port, timeout=30) as s:
+            s.starttls(context=ctx)
+            if user:
+                s.login(user, pwd)
+            s.send_message(msg)
+    return True
+
+
+# ---------------- 标注 / 笔记 ----------------
+def _notes_file(udir):
+    return os.path.join(udir, "notes.json")
+
+
+def load_notes(udir):
+    try:
+        with open(_notes_file(udir), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return data
+    except Exception:
+        pass
+    return []
+
+
+def save_notes(udir, items):
+    tmp = _notes_file(udir) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(items[:2000], f, ensure_ascii=False)
+    os.replace(tmp, _notes_file(udir))
+
+
+def add_note(udir, payload):
+    item = {
+        "id": payload.get("id") or hashlib.sha1(
+            ("%s|%s|%s|%s" % (
+                payload.get("path"), payload.get("chapterIndex"),
+                payload.get("excerpt"), time.time(),
+            )).encode("utf-8")
+        ).hexdigest()[:16],
+        "path": str(payload.get("path") or ""),
+        "title": str(payload.get("title") or ""),
+        "chapterIndex": int(payload.get("chapterIndex") or 0),
+        "excerpt": str(payload.get("excerpt") or "")[:2000],
+        "note": str(payload.get("note") or "")[:2000],
+        "createdAt": int(time.time()),
+    }
+    items = load_notes(udir)
+    items.insert(0, item)
+    save_notes(udir, items)
+    return item
+
+
+def delete_note(udir, note_id):
+    items = load_notes(udir)
+    left = [x for x in items if x.get("id") != note_id]
+    save_notes(udir, left)
+    return len(items) != len(left)
+
+
+# ---------------- 可观测性 ----------------
+METRICS = {
+    "requests": 0,
+    "errors": 0,
+    "by_path": {},
+    "by_status": {},
+    "latency_ms": [],
+    "started_at": int(time.time()),
+}
+
+
+def record_request(path, status, dur_ms):
+    METRICS["requests"] += 1
+    if status >= 400:
+        METRICS["errors"] += 1
+    METRICS["by_path"][path] = METRICS["by_path"].get(path, 0) + 1
+    METRICS["by_status"][str(status)] = METRICS["by_status"].get(str(status), 0) + 1
+    arr = METRICS["latency_ms"]
+    arr.append(int(dur_ms))
+    if len(arr) > 2000:
+        del arr[:1000]
+
+
+def metrics_snapshot():
+    lat = sorted(METRICS["latency_ms"])
+    p95 = lat[int(len(lat) * 0.95)] if lat else 0
+    return {
+        "requests": METRICS["requests"],
+        "errors": METRICS["errors"],
+        "byStatus": METRICS["by_status"],
+        "topPaths": sorted(
+            METRICS["by_path"].items(), key=lambda kv: kv[1], reverse=True
+        )[:20],
+        "p95ms": p95,
+        "uptimeSec": int(time.time()) - METRICS["started_at"],
+    }
