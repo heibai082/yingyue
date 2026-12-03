@@ -37,6 +37,7 @@
             <button class="nav" data-view="account"><span>⚙️</span>账号</button>
             <button class="nav" data-view="backups"><span>🗂️</span>备份</button>
             <button class="nav" data-view="devices"><span>📱</span>设备</button>
+            <button class="nav" data-view="me"><span>🙋</span>我的</button>
           </div>
           <div class="side-foot">
             <div class="hint">App 里填这个地址：</div>
@@ -138,6 +139,13 @@
             </div>
           </section>
 
+          <section id="view-me" class="view">
+            <div class="cards" style="grid-template-columns:repeat(2,1fr)">
+              <div class="card"><div class="card-head"><h3>阅读历史</h3><span class="muted">最近 50 条</span></div><div id="read-history" class="list"></div></div>
+              <div class="card"><div class="card-head"><h3>下载历史</h3><span class="muted">最近 50 条</span></div><div id="download-history" class="list"></div></div>
+            </div>
+          </section>
+
           <section id="view-backups" class="view">
             <div class="card">
               <div class="card-head"><h3>备份</h3><span class="muted">云端保留最近份数</span></div>
@@ -162,6 +170,8 @@
       <p class="muted">用服务端设置的账号密码（默认 admin / 你的面板密码）</p>
       <input id="login-user" placeholder="账号" autocomplete="username" />
       <input id="login-pass" type="password" placeholder="密码" autocomplete="current-password" />
+      <div style="margin-top:8px;font-size:12px" class="muted">没有账号？用访问码进入（只读）</div>
+      <input id="login-code" placeholder="访问码（可选）" autocomplete="off" />
       <div id="login-error" class="error"></div>
       <div class="dialog-actions">
         <button id="login-cancel" class="ghost" type="button">取消</button>

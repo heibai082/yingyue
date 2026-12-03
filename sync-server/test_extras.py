@@ -104,5 +104,30 @@ class OpdsTest(unittest.TestCase):
         self.assertIn("A &amp; B &lt;C&gt;", feed)
 
 
+
+
+class HistoryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="yy-hist-")
+
+    def test_record_dedupes_same_day_and_chapter(self):
+        entry = {"ts": 1700000000, "path": "p/a", "title": "A", "chapterIndex": 1}
+        ex.record_event(self.tmp, "read", dict(entry))
+        ex.record_event(self.tmp, "read", dict(entry))
+        data = ex.load_history(self.tmp)
+        self.assertEqual(len(data["read"]), 1)
+
+    def test_record_only_when_newer(self):
+        before = {"books": [{"path": "p/a", "title": "A", "lastReadAt": 2000, "chapterIndex": 2}]}
+        older = {"books": [{"path": "p/a", "title": "A", "lastReadAt": 1000, "chapterIndex": 1}]}
+        newer = {"books": [{"path": "p/a", "title": "A", "lastReadAt": 3000, "chapterIndex": 3}]}
+        ex.record_read_if_newer(self.tmp, before, older)
+        self.assertEqual(ex.load_history(self.tmp)["read"], [])
+        ex.record_read_if_newer(self.tmp, before, newer)
+        items = ex.load_history(self.tmp)["read"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["chapterIndex"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

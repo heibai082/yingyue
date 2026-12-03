@@ -1,6 +1,6 @@
 // 嘤阅同步面板（无依赖）
 const $ = (s) => document.querySelector(s);
-const state = { data: null, timer: null, user: '' };
+const state = { data: null, timer: null, user: '', role: 'admin' };
 
 function fmtSize(n) {
   if (!n) return '0 B';
@@ -35,6 +35,12 @@ async function load() {
     const d = await api('/api/summary');
     state.data = d;
     state.user = d.user || '';
+    try {
+      const me = await api('/api/ui/me');
+      state.role = me.role || 'admin';
+    } catch (_) {}
+    const shelfBtn = $('#reader-shelf');
+    if (shelfBtn) shelfBtn.style.display = state.role === 'guest' ? 'none' : '';
     try {
       const idx = await api('/api/chapters/index');
       state.index = idx.items || {};
@@ -136,6 +142,8 @@ function openLoginDialog() {
 async function doLogin() {
   const username = $('#login-user').value.trim();
   const password = $('#login-pass').value;
+  const code = ($('#login-code')?.value || '').trim();
+  const payload = code ? { code } : { username, password };
   const err = $('#login-error');
   err.textContent = '';
   try {
@@ -143,7 +151,7 @@ async function doLogin() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       err.textContent = '账号或密码不对';
@@ -168,6 +176,31 @@ $('#logout-btn')?.addEventListener('click', async () => {
 });
 
 $('#refresh').onclick = load;
+
+async function renderHistory() {
+  for (const [type, sel] of [['read', '#read-history'], ['download', '#download-history']]) {
+    const box = $(sel);
+    if (!box) continue;
+    box.innerHTML = '<div class="empty">加载中…</div>';
+    try {
+      const data = await api(`/api/history?type=${type}&limit=50`);
+      const items = data.items || [];
+      if (!items.length) {
+        box.innerHTML = '<div class="empty">还没有记录</div>';
+        continue;
+      }
+      box.innerHTML = items.map((it) => `<div class="row">
+        <div class="grow">
+          <div class="name">${esc(it.title || it.path || '')}</div>
+          <div class="sub">${it.chapterIndex != null ? '第 ' + (Number(it.chapterIndex) + 1) + ' 章 · ' : ''}${fmtTime((it.ts || 0) * 1000)}</div>
+        </div>
+        <span class="badge">${type === 'read' ? '阅读' : (it.kind || '下载')}</span>
+      </div>`).join('');
+    } catch (e) {
+      box.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+    }
+  }
+}
 
 async function saveAccount() {
   const username = $('#acc-user').value.trim();
@@ -275,6 +308,7 @@ document.querySelectorAll('.nav').forEach((btn) => {
     }
     if (btn.dataset.view === 'sources') loadSources();
     if (btn.dataset.view === 'token') loadToken();
+    if (btn.dataset.view === 'me') renderHistory();
     if (btn.dataset.view === 'bookmarks') {
       try {
         await ensureBooks();

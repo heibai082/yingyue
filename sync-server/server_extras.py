@@ -237,3 +237,73 @@ def opds_feed(udir, base_url, page=1, page_size=50):
         "</feed>"
         % (updated, _xml_escape(base_url.rstrip("/")), page, next_link, "".join(entries))
     )
+
+# ---------------- 阅读 / 下载历史 ----------------
+MAX_HISTORY = 500
+
+
+def _history_file(udir):
+    return os.path.join(udir, "history.json")
+
+
+def load_history(udir):
+    try:
+        with open(_history_file(udir), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            data.setdefault("read", [])
+            data.setdefault("download", [])
+            return data
+    except Exception:
+        pass
+    return {"read": [], "download": []}
+
+
+def save_history(udir, data):
+    tmp = _history_file(udir) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, _history_file(udir))
+
+
+def record_event(udir, kind, entry):
+    """kind: read / download；同一本书同一天同一章只记一次（避免刷屏）。"""
+    data = load_history(udir)
+    items = data.setdefault(kind, [])
+    day = time.strftime("%Y-%m-%d", time.localtime(entry.get("ts", time.time())))
+    key = (entry.get("path"), entry.get("chapterIndex"), day)
+    for old in items[:20]:
+        old_day = time.strftime(
+            "%Y-%m-%d", time.localtime(old.get("ts", 0))
+        )
+        if (old.get("path"), old.get("chapterIndex"), old_day) == key:
+            return
+    items.insert(0, entry)
+    del items[MAX_HISTORY:]
+    save_history(udir, data)
+
+
+def record_read_if_newer(udir, before, after):
+    """state 推送时对比进度，只有真的前进了才记阅读历史。"""
+    old_map = {b.get("path"): b for b in before.get("books") or []}
+    for b in after.get("books") or []:
+        path = b.get("path")
+        if not path:
+            continue
+        old = old_map.get(path) or {}
+        new_ts = int(b.get("lastReadAt") or 0)
+        old_ts = int(old.get("lastReadAt") or 0)
+        if new_ts <= old_ts:
+            continue
+        record_event(
+            udir,
+            "read",
+            {
+                "ts": new_ts // 1000,
+                "path": path,
+                "title": b.get("title") or "",
+                "chapterIndex": int(b.get("chapterIndex") or 0),
+                "total": int(b.get("total") or 0),
+                "device": b.get("device") or "",
+            },
+        )

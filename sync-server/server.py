@@ -50,6 +50,7 @@ USERS_DIR = os.path.join(DATA_DIR, "users")
 UI_USER = os.environ.get("UI_USER", "admin")
 UI_PASSWORD = os.environ.get("UI_PASSWORD", "admin")  # 默认 admin/admin，可在面板里改
 UI_SESSION_DAYS = int(os.environ.get("UI_SESSION_DAYS", "30"))
+ACCESS_CODE = os.environ.get("ACCESS_CODE", "").strip()  # 非空则允许「只用访问码」登录（访客）
 SESSIONS_FILE = os.path.join(DATA_DIR, "sessions.json")
 UI_SESSIONS = {}  # sid -> {"user": name, "exp": ts}
 
@@ -594,6 +595,21 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return ""
 
+    def _role(self):
+        sid = self._sid()
+        if not sid:
+            return "admin"  # 令牌（App）默认管理员
+        s = UI_SESSIONS.get(sid)
+        if not s or s.get("exp", 0) < time.time():
+            return ""
+        return s.get("role") or "admin"
+
+    def _require_editor(self):
+        if self._role() == "guest":
+            self._json({"error": "访客只能浏览，不能修改"}, 403)
+            return False
+        return True
+
     def _session_user(self):
         sid = self._sid()
         if not sid:
@@ -664,7 +680,7 @@ class Handler(BaseHTTPRequestHandler):
             u = self._user()
             if not u:
                 return self._json({"error": "unauthorized"}, 401)
-            return self._json({"user": u})
+            return self._json({"user": u, "role": self._role()})
         if path == "/api/health":
             return self._json({"ok": True, "uptime": int(time.time() - STARTED_AT), "version": SYNC_VERSION})
         if path == "/api/config":
@@ -694,6 +710,31 @@ class Handler(BaseHTTPRequestHandler):
         udir = user_dir(user)
         if path == "/api/whoami":
             return self._json({"user": user, "publicUrl": PUBLIC_URL or None})
+        if path == "/api/history":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            kind = (q.get("type") or ["read"])[0]
+            limit = min(200, int((q.get("limit") or ["50"])[0] or 50))
+            data = server_extras.load_history(udir)
+            items = data.get("read" if kind == "read" else "download", [])
+            if kind == "read" and not items:
+                # 历史从新版本才开始记：没有记录时用当前进度兜底，面板不至于是空的
+                st1 = load_state(udir)
+                items = [
+                    {
+                        "ts": int((b.get("lastReadAt") or 0) // 1000),
+                        "path": b.get("path"),
+                        "title": b.get("title") or "",
+                        "chapterIndex": int(b.get("chapterIndex") or 0),
+                        "total": int(b.get("total") or 0),
+                    }
+                    for b in sorted(
+                        st1.get("books") or [],
+                        key=lambda x: int(x.get("lastReadAt") or 0),
+                        reverse=True,
+                    )[:limit]
+                    if b.get("lastReadAt")
+                ]
+            return self._json({"items": items[:limit], "type": kind})
         if path == "/api/state":
             with LOCK:
                 return self._json(load_state(udir))
@@ -793,6 +834,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": str(e)}, 413)
             if not text:
                 return self._json({"error": "这本书还没有缓存正文"}, 404)
+            server_extras.record_event(
+                udir,
+                "download",
+                {
+                    "ts": int(time.time()),
+                    "path": target,
+                    "title": next(
+                        (b.get("title") or "" for b in st0.get("books") or [] if b.get("path") == target),
+                        "",
+                    ),
+                    "kind": "txt",
+                },
+            )
             return self._send(
                 200,
                 text.encode("utf-8"),
@@ -919,6 +973,20 @@ class Handler(BaseHTTPRequestHandler):
             rec = LOGIN_FAILS.get(ip)
             if rec and rec[0] >= 5 and now - rec[1] < 600:
                 return self._json({"error": "尝试太频繁，请 10 分钟后再试"}, 429)
+            code = str(body.get("code") or "").strip()
+            if code:
+                if not ACCESS_CODE or code != ACCESS_CODE:
+                    return self._json({"error": "访问码不对"}, 401)
+                sid = base64.urlsafe_b64encode(os.urandom(24)).decode().rstrip("=")
+                exp = time.time() + UI_SESSION_DAYS * 86400
+                first = "me" if "me" in TOKENS.values() else next(iter(TOKENS.values()))
+                UI_SESSIONS[sid] = {"user": first, "role": "guest", "exp": exp}
+                save_sessions()
+                cookie = (
+                    "yy_sid=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax"
+                    % (sid, UI_SESSION_DAYS * 86400)
+                )
+                return self._json({"ok": True, "user": first, "role": "guest"}, extra={"Set-Cookie": cookie})
             name = check_login(body.get("username"), body.get("password"))
             if not name:
                 if rec and now - rec[1] < 600:
@@ -929,13 +997,13 @@ class Handler(BaseHTTPRequestHandler):
             LOGIN_FAILS.pop(ip, None)
             sid = base64.urlsafe_b64encode(os.urandom(24)).decode().rstrip("=")
             exp = time.time() + UI_SESSION_DAYS * 86400
-            UI_SESSIONS[sid] = {"user": name, "exp": exp}
+            UI_SESSIONS[sid] = {"user": name, "role": "admin", "exp": exp}
             save_sessions()
             cookie = (
                 "yy_sid=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax"
                 % (sid, UI_SESSION_DAYS * 86400)
             )
-            return self._json({"ok": True, "user": name}, extra={"Set-Cookie": cookie})
+            return self._json({"ok": True, "user": name, "role": "admin"}, extra={"Set-Cookie": cookie})
         if path == "/api/ui/logout":
             sid = self._sid()
             if sid:
@@ -983,14 +1051,19 @@ class Handler(BaseHTTPRequestHandler):
         if user is None:
             return
         udir = user_dir(user)
+        if path in ("/api/state", "/api/chapters", "/api/sources", "/api/settings", "/api/books", "/api/ui/account", "/api/ui/token"):
+            if not self._require_editor():
+                return
         if path == "/api/state":
             try:
                 incoming = json.loads(self._body().decode("utf-8-sig"))
             except Exception:
                 return self._json({"error": "bad json"}, 400)
             with LOCK:
-                merged = merge_state(load_state(udir), incoming)
+                before = load_state(udir)
+                merged = merge_state(json.loads(json.dumps(before)), incoming)
                 save_state(udir, merged)
+                server_extras.record_read_if_newer(udir, before, merged)
             return self._json({
                 "ok": True,
                 "user": user,
