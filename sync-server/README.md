@@ -135,3 +135,12 @@ environment:
 `GET /api/chapters/list?path=`、`GET /api/chapters?path=&index=`。
 
 > 说明：网页端既能读已同步的章节，也能用上面的「在线搜书」直接读（CSS/JSON 类源）。
+
+## OPDS / KOSync（参考 Talebook 的对外协议）
+
+- **OPDS 1.2**：`GET /opds`（Atom，分页），单本下载 `GET /opds/book/<id>.txt`（用服务器已缓存章节拼 txt）
+  - 鉴权同其它接口（Bearer / Basic，密码=令牌 / 面板 Cookie）
+  - KyBooks、KOReader、静读天下等支持 OPDS 的阅读器可直接订阅
+- **KOSync 进度**：`GET /users/auth`、`PUT /syncs/progress`、`GET /syncs/progress/<document>`
+  - 头：`x-auth-user: md5(账号)`、`x-auth-key: md5(令牌)`（账号可用面板账号或令牌名）
+- **安全**：抓图统一走 SSRF 防护（禁止内网/环回/链路本地）；登录失败 5 次锁 10 分钟；POST 上限 64MB
