@@ -342,5 +342,22 @@ class ChapterFeedTest(unittest.TestCase):
         self.assertIn('rel="subsection"', feed)
         self.assertIn("/chapters", feed)
 
+
+    def test_chapter_feed_normalizes_meta_order(self):
+        import server as _s
+        path = "https://example.com/comic/order"
+        meta_path = _s.bookmeta_file(self.tmp, path)
+        os.makedirs(os.path.dirname(meta_path), exist_ok=True)
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump({"path": path, "sourceUrl": "s", "chapters": [
+                {"title": "第10卷", "url": "u1"},
+                {"title": "第41话", "url": "u2"},
+                {"title": "第1话", "url": "u3"},
+            ]}, f, ensure_ascii=False)
+        entries = ex.chapter_entries(self.tmp, path)
+        titles = [e["title"] for e in entries]
+        self.assertEqual(titles, ["第1话", "第10卷", "第41话"])
+
+
 if __name__ == "__main__":
     unittest.main()

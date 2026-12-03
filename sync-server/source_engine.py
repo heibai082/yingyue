@@ -702,3 +702,48 @@ def _block_text(node):
     text = re.sub(r"[ \t\u00a0]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+# ---------------- 目录归一化（卷 / 话 / 回 混排） ----------------
+_TITLE_RE = re.compile(r"^第\s*(\d+(?:\.\d+)?)\s*([卷话話回章節节集部篇])\s*(.*)$")
+_BARE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([卷话話回章節节集部篇])?\s*(.*)$")
+
+
+def canonical_title(title):
+    t = re.sub(r"\s+", " ", (title or "").strip())
+    m = _TITLE_RE.match(t)
+    if m:
+        rest = (m.group(3) or "").strip()
+        return "第%s%s%s" % (m.group(1), m.group(2), (" " + rest) if rest else "")
+    m2 = _BARE_RE.match(t)
+    if m2:
+        kind = m2.group(2) or "话"
+        rest = (m2.group(3) or "").strip()
+        return "第%s%s%s" % (m2.group(1), kind, (" " + rest) if rest else "")
+    return t
+
+
+def normalize_chapters(chapters):
+    """与 App 相同：卷/话混排时按数字升序（忽略类型）；单一类型保持原序；按类型+序号去重。"""
+    if not chapters:
+        return chapters
+    nums = [_chap_number(c.get("title", "")) for c in chapters]
+    known = sum(1 for n in nums if n is not None)
+    if known < len(chapters) * 0.8:
+        return chapters
+    kept = []
+    seen = set()
+    for c, n in zip(chapters, nums):
+        key = (_chap_kind(c.get("title", "")), n) if n is not None else ("url", c.get("url"))
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append((c, n))
+    kinds = {_chap_kind(c.get("title", "")) for c, _n in kept}
+    if 0 in kinds and 1 in kinds:
+        kept.sort(key=lambda pair: (pair[1], pair[0].get("title", "")))
+    out = []
+    for c, _n in kept:
+        item = dict(c)
+        item["title"] = canonical_title(c.get("title", ""))
+        out.append(item)
+    return out

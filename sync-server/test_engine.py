@@ -77,5 +77,26 @@ class EngineTest(unittest.TestCase):
         self.assertEqual([c["title"] for c in out], ["第1章", "第2章", "第3章"])
 
 
+
+    def test_normalize_mixed_volume_and_chapter(self):
+        raw = [
+            {"title": t, "url": "u%d" % i}
+            for i, t in enumerate(["第10卷", "第09卷", "第41话", "第07卷", "第38话", "第1话", "第2话"])
+        ]
+        out = se.normalize_chapters(raw)
+        titles = [c["title"] for c in out]
+        self.assertEqual(titles, ["第1话", "第2话", "第07卷", "第09卷", "第10卷", "第38话", "第41话"])
+
+    def test_normalize_canonical_and_dedupe(self):
+        raw = [
+            {"title": "第03卷番外", "url": "a"},
+            {"title": "第3卷 番外", "url": "b"},
+            {"title": "12", "url": "c"},
+        ]
+        out = se.normalize_chapters(raw)
+        titles = [c["title"] for c in out]
+        self.assertEqual(titles, ["第03卷 番外", "第12话"])
+
+
 if __name__ == "__main__":
     unittest.main()

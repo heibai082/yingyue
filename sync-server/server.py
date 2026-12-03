@@ -412,7 +412,7 @@ def add_book(udir, payload):
     if not path:
         raise ValueError("缺少书籍地址")
     now = int(time.time() * 1000)
-    chapters = payload.get("chapters") or []
+    chapters = source_engine.normalize_chapters(payload.get("chapters") or [])
     st = load_state(udir)
     books = st.get("books") or []
     for b in books:
@@ -873,6 +873,7 @@ class Handler(BaseHTTPRequestHandler):
                 data = source_engine.fetch_toc(src, book_url)
             except Exception as e:
                 return self._json({"error": "取目录失败：%s" % e}, 502)
+            data["chapters"] = source_engine.normalize_chapters(data.get("chapters") or [])
             return self._json(data)
         if path == "/api/read":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

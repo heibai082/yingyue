@@ -1029,22 +1029,32 @@ def chapter_entries(udir, book_path):
 
     import server as _srv
 
+    import source_engine
+
     meta = _srv.load_book_meta(udir, book_path) or {}
     chapters = meta.get("chapters") or []
     cached = {ch["index"] for ch in _chapters_of(udir, book_path)}
     comic = {i for i, _imgs in _comic_chapter_images(udir, book_path)}
     out = []
     if chapters:
+        chapters = source_engine.normalize_chapters(chapters)
         for i, c in enumerate(chapters):
             title = c.get("title") or ("第 %d 章" % (i + 1))
             out.append({"index": i, "title": title, "cached": i in cached, "comic": i in comic})
     else:
+        merged = []
         for ch in _chapters_of(udir, book_path):
-            out.append({"index": ch["index"], "title": ch["title"], "cached": True, "comic": False})
+            merged.append({"title": ch["title"], "url": "text:%d" % ch["index"], "_idx": ch["index"], "_comic": False})
         for i in sorted(comic):
-            if not any(x["index"] == i for x in out):
-                out.append({"index": i, "title": "第 %d 话" % (i + 1), "cached": True, "comic": True})
-    out.sort(key=lambda x: x["index"])
+            merged.append({"title": "第 %d 话" % (i + 1), "url": "img:%d" % i, "_idx": i, "_comic": True})
+        merged = source_engine.normalize_chapters(merged)
+        for pos, c in enumerate(merged):
+            out.append({
+                "index": c.get("_idx", pos),
+                "title": c.get("title") or ("第 %d 章" % (pos + 1)),
+                "cached": True,
+                "comic": bool(c.get("_comic")),
+            })
     return out
 
 
@@ -1056,7 +1066,9 @@ def chapter_feed(udir, book_path, base_url):
     entries = []
     for c in chapter_entries(udir, book_path):
         idx = c["index"]
-        if c["comic"]:
+        if not c["cached"]:
+            link = ""
+        elif c["comic"]:
             link = (
                 '<link rel="http://opds-spec.org/acquisition" '
                 'type="application/vnd.comicbook+zip" '
