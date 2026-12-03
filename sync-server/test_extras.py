@@ -212,5 +212,51 @@ class CoverTest(unittest.TestCase):
         self.assertIn("http://opds-spec.org/image", feed)
 
 
+
+class SettingsOpds2Test(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="yy-set-")
+        self.path = "https://example.com/book/s1"
+        self._patch = None
+        import unittest.mock as mock
+        self._patch = mock.patch.object(server, "DATA_DIR", self.tmp)
+        self._patch.start()
+        server.save_state(self.tmp, {
+            "books": [{"path": self.path, "title": "设置书", "lastReadAt": 9}],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        _write_chapters(self.tmp, self.path, ["正文"])
+
+    def tearDown(self):
+        if self._patch:
+            self._patch.stop()
+
+    def test_smtp_settings_roundtrip(self):
+        ex.save_smtp_settings({"host": "smtp.qq.com", "port": 465, "user": "u",
+                               "pass": "p", "from": "u@qq.com", "to": "k@kindle.com"})
+        conf = ex.smtp_settings()
+        self.assertEqual(conf["host"], "smtp.qq.com")
+        self.assertEqual(conf["to"], "k@kindle.com")
+        self.assertEqual(conf["port"], 465)
+
+    def test_opds2_json(self):
+        data = ex.opds2_json(self.tmp, "https://sync.example.com")
+        self.assertEqual(data["metadata"]["title"], "嘤阅书库")
+        self.assertEqual(len(data["publications"]), 1)
+        links = data["publications"][0]["links"]
+        self.assertTrue(any(l["type"] == "application/epub+zip" for l in links))
+
+    def test_prune_covers(self):
+        d = os.path.join(self.tmp, "covers")
+        os.makedirs(d, exist_ok=True)
+        for i in range(5):
+            f = os.path.join(d, "c%d.img" % i)
+            with open(f, "wb") as fh:
+                fh.write(b"x")
+            os.utime(f, (1000 + i, 1000 + i))
+        removed = ex.prune_covers(self.tmp, max_files=2)
+        self.assertEqual(removed, 3)
+        self.assertEqual(len(os.listdir(d)), 2)
+
 if __name__ == "__main__":
     unittest.main()

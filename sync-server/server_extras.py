@@ -360,6 +360,38 @@ def _group_volumes(chapters):
 
 
 
+
+
+def send_test_email(to_addr):
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+
+    conf = smtp_settings()
+    if not conf["host"] or not conf["from"]:
+        raise ValueError("还没配置 SMTP")
+    if not to_addr or "@" not in to_addr:
+        raise ValueError("收件地址不对")
+    msg = EmailMessage()
+    msg["From"] = conf["from"]
+    msg["To"] = to_addr
+    msg["Subject"] = "嘤阅 SMTP 测试"
+    msg.set_content("如果你收到这封邮件，说明嘤阅的 SMTP 配置可用。")
+    ctx = ssl.create_default_context()
+    if int(conf["port"] or 465) == 465:
+        with smtplib.SMTP_SSL(conf["host"], int(conf["port"] or 465), timeout=20, context=ctx) as c:
+            if conf["user"]:
+                c.login(conf["user"], conf["pass"])
+            c.send_message(msg)
+    else:
+        with smtplib.SMTP(conf["host"], int(conf["port"] or 587), timeout=20) as c:
+            c.starttls(context=ctx)
+            if conf["user"]:
+                c.login(conf["user"], conf["pass"])
+            c.send_message(msg)
+    return True
+
+
 def _cover_dir(udir):
     d = os.path.join(udir, "covers")
     os.makedirs(d, exist_ok=True)
@@ -540,20 +572,21 @@ def send_to_kindle(data, filename, to_addr):
     import ssl
     from email.message import EmailMessage
 
-    if not smtp_configured():
-        raise ValueError("还没配置 SMTP_HOST / SMTP_FROM")
+    conf = smtp_settings()
+    if not conf["host"] or not conf["from"]:
+        raise ValueError("还没配置 SMTP（面板「推送」里填，或设 SMTP_HOST/SMTP_FROM）")
     if not to_addr or "@" not in to_addr:
         raise ValueError("收件地址不对")
-    host = os.environ["SMTP_HOST"]
-    port = int(os.environ.get("SMTP_PORT", "465"))
-    user = os.environ.get("SMTP_USER", "")
-    pwd = os.environ.get("SMTP_PASS", "")
-    sender = os.environ["SMTP_FROM"]
+    host = conf["host"]
+    port = int(conf["port"] or 465)
+    user = conf["user"]
+    pwd = conf["pass"]
+    sender = conf["from"]
 
     msg = EmailMessage()
     msg["From"] = sender
     msg["To"] = to_addr
-    msg["Subject"] = os.environ.get("SMTP_SUBJECT", "嘤阅推送")
+    msg["Subject"] = conf["subject"] or "嘤阅推送"
     msg.set_content("由嘤阅同步服务推送，附件为 EPUB。")
     msg.add_attachment(
         data,
@@ -648,6 +681,8 @@ def record_request(path, status, dur_ms):
     arr.append(int(dur_ms))
     if len(arr) > 2000:
         del arr[:1000]
+    if METRICS["requests"] % 25 == 0:
+        save_metrics()
 
 
 def metrics_snapshot():
@@ -684,3 +719,157 @@ def metrics_text():
     for status, count in snap["byStatus"].items():
         lines.append('yingyue_requests_by_status{status="%s"} %d' % (status, count))
     return "\n".join(lines) + "\n"
+
+# ---------------- 本地设置（SMTP 等，面板里可改） ----------------
+def _settings_file():
+    import server
+
+    return os.path.join(server.DATA_DIR, "server_settings.json")
+
+
+def load_server_settings():
+    try:
+        with open(_settings_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_server_settings(data):
+    tmp = _settings_file() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, _settings_file())
+
+
+def smtp_settings():
+    """面板里存的值优先，其次环境变量。"""
+    d = load_server_settings().get("smtp") or {}
+    return {
+        "host": d.get("host") or os.environ.get("SMTP_HOST", ""),
+        "port": int(d.get("port") or os.environ.get("SMTP_PORT", "465") or 465),
+        "user": d.get("user") or os.environ.get("SMTP_USER", ""),
+        "pass": d.get("pass") or os.environ.get("SMTP_PASS", ""),
+        "from": d.get("from") or os.environ.get("SMTP_FROM", ""),
+        "to": d.get("to") or os.environ.get("KINDLE_TO", ""),
+        "subject": d.get("subject") or os.environ.get("SMTP_SUBJECT", "嘤阅推送"),
+    }
+
+
+def save_smtp_settings(payload):
+    data = load_server_settings()
+    data["smtp"] = {
+        "host": str(payload.get("host") or "").strip(),
+        "port": int(payload.get("port") or 465),
+        "user": str(payload.get("user") or "").strip(),
+        "pass": str(payload.get("pass") or ""),
+        "from": str(payload.get("from") or "").strip(),
+        "to": str(payload.get("to") or "").strip(),
+        "subject": str(payload.get("subject") or "嘤阅推送").strip(),
+    }
+    save_server_settings(data)
+    return data["smtp"]
+
+
+# ---------------- 封面缓存清理 ----------------
+def prune_covers(udir, max_files=500):
+    """封面缓存只保留最近 max_files 张（按修改时间）。返回删掉的数量。"""
+    d = os.path.join(udir, "covers")
+    try:
+        items = [
+            (os.path.getmtime(os.path.join(d, n)), os.path.join(d, n))
+            for n in os.listdir(d)
+            if os.path.isfile(os.path.join(d, n))
+        ]
+    except OSError:
+        return 0
+    if len(items) <= max_files:
+        return 0
+    items.sort()
+    removed = 0
+    for _ts, path in items[: len(items) - max_files]:
+        try:
+            os.remove(path)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+# ---------------- 指标持久化 ----------------
+def _metrics_file():
+    import server
+
+    return os.path.join(server.DATA_DIR, "metrics.json")
+
+
+def load_metrics():
+    try:
+        with open(_metrics_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            METRICS["requests"] = int(data.get("requests") or 0)
+            METRICS["errors"] = int(data.get("errors") or 0)
+            METRICS["by_path"] = data.get("by_path") or {}
+            METRICS["by_status"] = data.get("by_status") or {}
+    except Exception:
+        pass
+
+
+def save_metrics():
+    try:
+        tmp = _metrics_file() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({
+                "requests": METRICS["requests"],
+                "errors": METRICS["errors"],
+                "by_path": METRICS["by_path"],
+                "by_status": METRICS["by_status"],
+            }, f, ensure_ascii=False)
+        os.replace(tmp, _metrics_file())
+    except Exception:
+        pass
+
+
+# ---------------- OPDS2（JSON） ----------------
+def opds2_json(udir, base_url, page_size=50):
+    books = books_with_content(udir)[:page_size]
+    base = base_url.rstrip("/")
+    pubs = []
+    for b in books:
+        path = b.get("path") or ""
+        key = _book_id(path)
+        pubs.append({
+            "metadata": {
+                "@type": "http://schema.org/Book",
+                "title": b.get("title") or path,
+                "author": b.get("author") or "",
+                "identifier": "urn:yingyue:book:%s" % key,
+                "modified": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            },
+            "links": [
+                {"rel": "http://opds-spec.org/acquisition",
+                 "href": "%s/opds/book/%s.epub" % (base, key),
+                 "type": "application/epub+zip"},
+                {"rel": "http://opds-spec.org/acquisition",
+                 "href": "%s/opds/book/%s.txt" % (base, key),
+                 "type": "text/plain"},
+                {"rel": "http://opds-spec.org/image",
+                 "href": "%s/opds/cover/%s" % (base, key),
+                 "type": "image/jpeg"},
+            ],
+        })
+    return {
+        "metadata": {"title": "嘤阅书库"},
+        "links": [
+            {"rel": "self", "href": "%s/opds2" % base,
+             "type": "application/opds+json"},
+            {"rel": "http://opds-spec.org/acquisition",
+             "href": "%s/opds" % base,
+             "type": "application/atom+xml;profile=opds-catalog"},
+        ],
+        "publications": pubs,
+    }
+
+load_metrics()

@@ -33,6 +33,7 @@
             <button class="nav" data-view="stats"><span>📊</span>统计</button>
             <button class="nav" data-view="recent"><span>🕒</span>最近阅读</button>
             <button class="nav" data-view="sources"><span>🧩</span>书源</button>
+            <button class="nav" data-view="push"><span>📮</span>推送</button>
             <button class="nav" data-view="token"><span>🔑</span>令牌</button>
             <button class="nav" data-view="account"><span>⚙️</span>账号</button>
             <button class="nav" data-view="backups"><span>🗂️</span>备份</button>
@@ -108,6 +109,23 @@
               <div class="card-head"><h3>书源</h3><span class="muted">只读（在 App 里改）</span></div>
               <input id="src-search" class="search" placeholder="搜索书源名称 / 地址" />
               <div id="source-list" class="list"></div>
+            </div>
+          </section>
+
+          <section id="view-push" class="view">
+            <div class="card">
+              <div class="card-head"><h3>Kindle 推送（SMTP）</h3><span class="muted">保存后立即生效</span></div>
+              <input id="smtp-host" class="search" placeholder="SMTP 服务器，如 smtp.qq.com" />
+              <input id="smtp-port" class="search" placeholder="端口（465 SSL / 587 STARTTLS）" />
+              <input id="smtp-user" class="search" placeholder="用户名（邮箱）" />
+              <input id="smtp-pass" class="search" type="password" placeholder="密码 / 授权码" />
+              <input id="smtp-from" class="search" placeholder="发件人邮箱" />
+              <input id="smtp-to" class="search" placeholder="默认 Kindle 邮箱（可选）" />
+              <div class="dialog-actions" style="justify-content:flex-start;margin-top:4px">
+                <button id="smtp-save" class="btn" type="button">保存</button>
+                <button id="smtp-test" class="btn" type="button">发测试邮件</button>
+                <span id="smtp-msg" class="muted"></span>
+              </div>
             </div>
           </section>
 
@@ -188,6 +206,7 @@
         <div id="reader-sub" class="muted"></div>
       </div>
       <button id="reader-shelf" class="btn">加入书架</button>
+      <button id="reader-kindle" class="btn">推送 Kindle</button>
       <button id="reader-prev" class="btn">上一章</button>
       <button id="reader-next" class="btn">下一章</button>
     </header>

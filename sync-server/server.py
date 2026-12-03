@@ -703,6 +703,12 @@ class Handler(BaseHTTPRequestHandler):
                 server_extras.metrics_text(),
                 "text/plain; version=0.0.4; charset=utf-8",
             )
+        if path == "/api/settings/smtp":
+            if self._role() == "guest":
+                return self._json({"error": "forbidden"}, 403)
+            conf = server_extras.smtp_settings()
+            conf["pass"] = "***" if conf.get("pass") else ""
+            return self._json(conf)
         if path == "/api/metrics":
             if self._role() == "guest":
                 return self._json({"error": "forbidden"}, 403)
@@ -740,6 +746,9 @@ class Handler(BaseHTTPRequestHandler):
         if user is None:
             return
         udir = user_dir(user)
+        if path == "/opds2":
+            base = PUBLIC_URL or ("http://" + (self.headers.get("Host") or "localhost:8090"))
+            return self._json(server_extras.opds2_json(udir, base))
         if path == "/api/whoami":
             return self._json({"user": user, "publicUrl": PUBLIC_URL or None})
         if path == "/notes":
@@ -1161,6 +1170,23 @@ class Handler(BaseHTTPRequestHandler):
                 "books": len(merged.get("books", [])),
                 "bookmarks": len(merged.get("bookmarks", [])),
             })
+        if path == "/api/settings/smtp/test":
+            if not self._require_editor():
+                return
+            try:
+                body = json.loads(self._body().decode("utf-8-sig") or "{}")
+                server_extras.send_test_email(str(body.get("to") or ""))
+                return self._json({"ok": True})
+            except Exception as e:
+                return self._json({"error": str(e)}, 400)
+        if path == "/api/settings/smtp":
+            if not self._require_editor():
+                return
+            try:
+                body = json.loads(self._body().decode("utf-8-sig") or "{}")
+                return self._json({"ok": True, "smtp": server_extras.save_smtp_settings(body)})
+            except Exception as e:
+                return self._json({"error": str(e)}, 400)
         if path == "/api/push/kindle":
             if not self._require_editor():
                 return
@@ -1475,6 +1501,7 @@ def main():
     migrate_legacy()
     for name in set(TOKENS.values()):
         user_dir(name)
+        server_extras.prune_covers(user_dir(name), 500)
     if os.environ.get("PRUNE_ON_START", "1") == "1":
         with LOCK:
             for name in set(TOKENS.values()):

@@ -177,6 +177,87 @@ $('#logout-btn')?.addEventListener('click', async () => {
 
 $('#refresh').onclick = load;
 
+async function loadPushSettings() {
+  try {
+    const d = await api('/api/settings/smtp');
+    $('#smtp-host').value = d.host || '';
+    $('#smtp-port').value = d.port || 465;
+    $('#smtp-user').value = d.user || '';
+    $('#smtp-from').value = d.from || '';
+    $('#smtp-to').value = d.to || '';
+    $('#smtp-pass').value = '';
+    $('#smtp-pass').placeholder = d.pass ? '已保存（留空则不修改）' : '密码 / 授权码';
+  } catch (_) {}
+}
+
+async function savePushSettings() {
+  const msg = $('#smtp-msg');
+  const body = {
+    host: $('#smtp-host').value.trim(),
+    port: Number($('#smtp-port').value || 465),
+    user: $('#smtp-user').value.trim(),
+    pass: $('#smtp-pass').value,
+    from: $('#smtp-from').value.trim(),
+    to: $('#smtp-to').value.trim(),
+  };
+  try {
+    const res = await fetch('/api/settings/smtp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(body),
+    });
+    const d = await res.json();
+    msg.textContent = res.ok ? '已保存' : (d.error || '保存失败');
+    msg.className = res.ok ? 'muted' : 'error';
+  } catch (e) {
+    msg.textContent = '保存失败：' + e.message;
+    msg.className = 'error';
+  }
+}
+
+async function testPush() {
+  const msg = $('#smtp-msg');
+  const to = $('#smtp-to').value.trim() || $('#smtp-from').value.trim();
+  msg.textContent = '发送中…';
+  try {
+    const res = await fetch('/api/settings/smtp/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ to }),
+    });
+    const d = await res.json();
+    msg.textContent = res.ok ? '测试邮件已发送' : (d.error || '发送失败');
+    msg.className = res.ok ? 'muted' : 'error';
+  } catch (e) {
+    msg.textContent = '发送失败：' + e.message;
+    msg.className = 'error';
+  }
+}
+
+$('#smtp-save')?.addEventListener('click', savePushSettings);
+$('#smtp-test')?.addEventListener('click', testPush);
+
+$('#reader-kindle')?.addEventListener('click', async () => {
+  const b = reader.book;
+  if (!b) return;
+  let email = prompt('推送到哪个 Kindle 邮箱？');
+  if (!email) return;
+  try {
+    const res = await fetch('/api/push/kindle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ path: b.path, to: email.trim() }),
+    });
+    const d = await res.json();
+    toast(res.ok ? '已推送，检查 Kindle 邮箱' : ('推送失败：' + (d.error || res.status)));
+  } catch (e) {
+    toast('推送失败：' + e.message);
+  }
+});
+
 async function renderHistory() {
   for (const [type, sel] of [['read', '#read-history'], ['download', '#download-history']]) {
     const box = $(sel);
@@ -309,6 +390,7 @@ document.querySelectorAll('.nav').forEach((btn) => {
     if (btn.dataset.view === 'sources') loadSources();
     if (btn.dataset.view === 'token') loadToken();
     if (btn.dataset.view === 'me') renderHistory();
+    if (btn.dataset.view === 'push') loadPushSettings();
     if (btn.dataset.view === 'bookmarks') {
       try {
         await ensureBooks();

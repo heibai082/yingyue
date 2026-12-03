@@ -160,3 +160,10 @@ environment:
 - 书名/作者来自书架元数据；真正的封面图需要 App 把封面地址同步上来（目前没有），所以先用文字封面
 - `GET /metrics`：Prometheus 文本格式（`yingyue_requests_total`、`errors_total`、`p95`、按路径/状态码）
   - 与 `/api/metrics` 同源数据；访客 403
+
+## 面板「推送」与 OPDS2
+
+- 面板新增「推送」页：填 SMTP（host/port/user/pass/from/to）→ 保存 → 发测试邮件；阅读页有「推送 Kindle」按钮
+- SMTP 配置存 `data/server_settings.json`（面板值优先于环境变量）
+- `GET /opds2`：OPDS2 JSON（publications + epub/txt/封面链接）
+- 封面缓存启动时按最近 500 张清理；指标每 25 次请求落盘到 `data/metrics.json`
