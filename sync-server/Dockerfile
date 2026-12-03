@@ -3,7 +3,7 @@
 WORKDIR /app
 RUN pip install --no-cache-dir cryptography
 
-COPY server.py source_engine.py ./
+COPY server.py source_engine.py server_extras.py ./
 COPY static ./static
 
 ENV DATA_DIR=/data \
