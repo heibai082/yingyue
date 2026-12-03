@@ -33,6 +33,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import server_extras
 import source_engine
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -162,6 +163,8 @@ def check_login(username, password):
     return None
 
 LOCK = threading.Lock()
+LOGIN_FAILS = {}  # ip -> [count, first_ts]
+MAX_POST_BYTES = 64 * 1024 * 1024
 STARTED_AT = time.time()
 
 
@@ -496,13 +499,7 @@ def list_chapters(udir, path):
 
 
 def download_image(url, referer, dest):
-    import urllib.request
-    req = urllib.request.Request(url, headers={
-        "Referer": referer or url,
-        "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
-    })
-    with urllib.request.urlopen(req, timeout=25) as r:
-        data = r.read()
+    data, _ctype = server_extras.fetch_remote_bytes(url, referer)
     if not data:
         raise ValueError("empty image")
     with open(dest, "wb") as f:
@@ -749,23 +746,59 @@ class Handler(BaseHTTPRequestHandler):
             if not u.startswith("http"):
                 return self._send(400, b"")
             try:
-                req = urllib.request.Request(u, headers={
-                    "Referer": ref or u,
-                    "User-Agent": source_engine.UA,
-                })
-                with urllib.request.urlopen(req, timeout=25) as r:
-                    data = r.read(15 * 1024 * 1024 + 1)
-                    ctype = r.headers.get("Content-Type") or "image/jpeg"
-                if len(data) > 15 * 1024 * 1024:
-                    return self._send(413, b"")
+                data, ctype = server_extras.fetch_remote_bytes(u, ref)
                 return self._send(
                     200,
                     data,
-                    ctype.split(";")[0],
+                    ctype,
                     {"Cache-Control": "public, max-age=86400"},
                 )
             except Exception:
                 return self._send(502, b"")
+        if path == "/opds":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            page = max(1, int((q.get("page") or ["1"])[0] or 1))
+            base = PUBLIC_URL or ("http://" + (self.headers.get("Host") or "localhost:8090"))
+            body = server_extras.opds_feed(udir, base, page=page)
+            return self._send(200, body, "application/atom+xml;profile=opds-catalog; charset=utf-8")
+        if path.startswith("/opds/book/"):
+            name = path[len("/opds/book/"):]
+            if not name.endswith(".txt"):
+                return self._json({"error": "not found"}, 404)
+            key = name[:-4]
+            st0 = load_state(udir)
+            target = None
+            for b in st0.get("books") or []:
+                if chapter_key(b.get("path") or "") == key:
+                    target = b.get("path")
+                    break
+            if not target:
+                return self._json({"error": "not found"}, 404)
+            try:
+                text = server_extras.build_book_text(udir, target)
+            except ValueError as e:
+                return self._json({"error": str(e)}, 413)
+            if not text:
+                return self._json({"error": "这本书还没有缓存正文"}, 404)
+            return self._send(
+                200,
+                text.encode("utf-8"),
+                "text/plain; charset=utf-8",
+                {"Content-Disposition": 'attachment; filename="book.txt"'},
+            )
+        if path == "/users/auth":
+            u = server_extras.kosync_auth(self.headers, TOKENS, UI_USER)
+            if not u:
+                return self._json({"error": "unauthorized"}, 401)
+            return self._json({"authorized": "OK"})
+        if path.startswith("/syncs/progress/"):
+            doc = urllib.parse.unquote(path[len("/syncs/progress/"):])
+            if not server_extras.kosync_auth(self.headers, TOKENS, UI_USER):
+                return self._json({"error": "unauthorized"}, 401)
+            data = server_extras.kosync_get(udir, doc)
+            if not data:
+                return self._json({"error": "not found"}, 404)
+            return self._json(data)
         if path == "/api/books/meta":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             p = (q.get("path") or [""])[0]
@@ -871,14 +904,29 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        try:
+            if int(self.headers.get("Content-Length") or 0) > MAX_POST_BYTES:
+                return self._json({"error": "请求体太大"}, 413)
+        except ValueError:
+            return self._json({"error": "bad content-length"}, 400)
         if path == "/api/ui/login":
             try:
                 body = json.loads(self._body().decode("utf-8-sig") or "{}")
             except Exception:
                 return self._json({"error": "bad json"}, 400)
+            ip = self.client_address[0]
+            now = time.time()
+            rec = LOGIN_FAILS.get(ip)
+            if rec and rec[0] >= 5 and now - rec[1] < 600:
+                return self._json({"error": "尝试太频繁，请 10 分钟后再试"}, 429)
             name = check_login(body.get("username"), body.get("password"))
             if not name:
+                if rec and now - rec[1] < 600:
+                    rec[0] += 1
+                else:
+                    LOGIN_FAILS[ip] = [1, now]
                 return self._json({"error": "账号或密码不对"}, 401)
+            LOGIN_FAILS.pop(ip, None)
             sid = base64.urlsafe_b64encode(os.urandom(24)).decode().rstrip("=")
             exp = time.time() + UI_SESSION_DAYS * 86400
             UI_SESSIONS[sid] = {"user": name, "exp": exp}
@@ -1062,6 +1110,26 @@ class Handler(BaseHTTPRequestHandler):
         user = self._require_user()
         if user is None:
             return
+        if path == "/syncs/progress":
+            if not server_extras.kosync_auth(self.headers, TOKENS, UI_USER):
+                return self._json({"error": "unauthorized"}, 401)
+            try:
+                body = json.loads(self._body().decode("utf-8-sig") or "{}")
+            except Exception:
+                return self._json({"error": "bad json"}, 400)
+            doc = str(body.get("document") or "").strip()
+            if not doc:
+                return self._json({"error": "missing document"}, 400)
+            saved = {
+                "document": doc,
+                "progress": str(body.get("progress") or ""),
+                "percentage": float(body.get("percentage") or 0),
+                "device": str(body.get("device") or ""),
+                "device_id": str(body.get("device_id") or ""),
+                "timestamp": int(time.time()),
+            }
+            server_extras.kosync_save(udir, doc, saved)
+            return self._json(saved)
         if path.startswith("/dav"):
             udir = user_dir(user)
             rel = path[len("/dav"):].lstrip("/")
