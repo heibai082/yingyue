@@ -197,17 +197,21 @@ def opds_feed(udir, base_url, page=1, page_size=50):
             "<id>urn:yingyue:book:%s</id>"
             "<updated>%s</updated>"
             "<author><name>%s</name></author>"
+            '<link rel="http://opds-spec.org/image" type="image/jpeg" '
+            'href="%s/opds/cover/%s"/>'
             '<link rel="http://opds-spec.org/acquisition" type="text/plain" '
             'href="%s/opds/book/%s.txt"/>'
             '<link rel="http://opds-spec.org/acquisition" type="application/epub+zip" '
             'href="%s/opds/book/%s.epub"/>'
-            "<content type=\"text\">%s</content>"
+            '<content type="text">%s</content>'
             "</entry>"
             % (
                 _xml_escape(title),
                 key,
                 updated,
                 _xml_escape(author),
+                _xml_escape(base_url.rstrip("/")),
+                key,
                 _xml_escape(base_url.rstrip("/")),
                 key,
                 _xml_escape(base_url.rstrip("/")),
@@ -355,6 +359,51 @@ def _group_volumes(chapters):
     return [(name, items) for name, items in groups if items]
 
 
+
+def _cover_dir(udir):
+    d = os.path.join(udir, "covers")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _cover_path(udir, book_path):
+    import server
+
+    return os.path.join(_cover_dir(udir), server.chapter_key(book_path) + ".img")
+
+
+def _sniff_ext(data):
+    if data[:8].startswith(b"\x89PNG"):
+        return ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return ".jpg"
+
+
+def get_cover_bytes(udir, book_path, cover_url=""):
+    """封面：优先用缓存；没有就带 SSRF 防护抓一次并落盘。"""
+    cp = _cover_path(udir, book_path)
+    try:
+        if os.path.isfile(cp) and os.path.getsize(cp) > 0:
+            with open(cp, "rb") as f:
+                return f.read()
+    except OSError:
+        pass
+    if not cover_url:
+        return b""
+    try:
+        data, _ctype = fetch_remote_bytes(cover_url, max_bytes=4 * 1024 * 1024)
+        if not data:
+            return b""
+        with open(cp, "wb") as f:
+            f.write(data)
+        return data
+    except Exception:
+        return b""
+
+
 def build_epub(udir, path, title="", author=""):
     """用已缓存章节拼 EPUB：按「卷」分目录，带一个纯文字封面。"""
     import io
@@ -375,18 +424,48 @@ def build_epub(udir, path, title="", author=""):
     ).encode("utf-8")
 
     cover_title = _xhtml_escape(title or path)
-    files["OEBPS/cover.xhtml"] = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>封面</title></head>'
-        '<body style="margin:0;text-align:center;background:#f7f7f7">'
-        '<div style="padding-top:35%%"><div style="font-size:28px;font-weight:bold">%s</div>'
-        '<div style="font-size:14px;color:#666;margin-top:12px">%s</div>'
-        '<div style="font-size:12px;color:#999;margin-top:40px">嘤阅导出</div></div>'
-        "</body></html>"
-        % (cover_title, _xhtml_escape(author))
-    ).encode("utf-8")
+    book_meta = {}
+    try:
+        import server as _server
+
+        st_cov = _server.load_state(udir)
+        book_meta = next(
+            (b for b in st_cov.get("books") or [] if b.get("path") == path), {}
+        ) or {}
+    except Exception:
+        book_meta = {}
+    cover_bytes = get_cover_bytes(udir, path, book_meta.get("coverUrl") or "")
+    if cover_bytes:
+        ext = _sniff_ext(cover_bytes)
+        cname = "cover" + ext
+        files["OEBPS/" + cname] = cover_bytes
+        cover_html = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>封面</title>'
+            '<style>body{margin:0;text-align:center}img{max-width:100%%;max-height:100%%}</style>'
+            '</head><body><img src="%s" alt="封面"/></body></html>' % cname
+        )
+        cover_manifest = '<item id="cover-img" href="%s" media-type="image/%s"/>' % (
+            cname,
+            "png" if ext == ".png" else ("webp" if ext == ".webp" else "jpeg"),
+        )
+    else:
+        cover_html = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>封面</title></head>'
+            '<body style="margin:0;text-align:center;background:#f7f7f7">'
+            '<div style="padding-top:35%%"><div style="font-size:28px;font-weight:bold">%s</div>'
+            '<div style="font-size:14px;color:#666;margin-top:12px">%s</div>'
+            '<div style="font-size:12px;color:#999;margin-top:40px">嘤阅导出</div></div>'
+            "</body></html>"
+            % (cover_title, _xhtml_escape(author))
+        )
+        cover_manifest = ""
+    files["OEBPS/cover.xhtml"] = cover_html.encode("utf-8")
 
     manifest = ['<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>']
+    if cover_manifest:
+        manifest.append(cover_manifest)
     spine = ['<itemref idref="cover"/>']
     nav_groups = []
     n = 0

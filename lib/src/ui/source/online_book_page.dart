@@ -153,6 +153,7 @@ class _OnlineBookPageState extends State<OnlineBookPage> {
         format: BookFormat.online,
         path: _bookUrl,
         sourceUrl: _variant.source.bookSourceUrl,
+        coverUrl: coverUrl,
         generatedCover: true,
         intro: (_info?.intro ?? _variant.book.intro ?? '').trim(),
         chapters: _chapters,

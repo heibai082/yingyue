@@ -276,6 +276,7 @@ class Book {
     required this.path,
     this.sourceUrl,
     this.coverPath,
+    this.coverUrl,
     this.generatedCover = true,
     this.intro = '',
     List<ChapterRef>? chapters,
@@ -307,6 +308,9 @@ class Book {
 
   /// 封面图片路径（EPUB 提取后缓存的文件）。
   String? coverPath;
+
+  /// 在线书籍封面地址（同步给服务端，EPUB/OPDS 用真封面）。
+  String? coverUrl;
 
   /// 无封面文件时使用程序生成的渐变封面。
   bool generatedCover;
@@ -435,6 +439,7 @@ class Book {
       path: json['path'] as String? ?? '',
       sourceUrl: json['sourceUrl'] as String?,
       coverPath: json['coverPath'] as String?,
+      coverUrl: json['coverUrl'] as String?,
       generatedCover: json['generatedCover'] as bool? ?? true,
       intro: json['intro'] as String? ?? '',
       chapters: chapters,
@@ -462,6 +467,7 @@ class Book {
     'path': path,
     'sourceUrl': sourceUrl,
     'coverPath': coverPath,
+    'coverUrl': coverUrl,
     'generatedCover': generatedCover,
     'intro': intro,
     'chapters': chapters.map((c) => c.toJson()).toList(),

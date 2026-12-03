@@ -178,5 +178,39 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(nav.count("<ol>"), 2)  # 外层 + 卷内层
 
 
+
+
+
+
+
+class CoverTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="yy-cover-")
+        self.path = "https://example.com/book/cov"
+        server.save_state(self.tmp, {
+            "books": [{"path": self.path, "title": "有封面", "author": "A",
+                       "lastReadAt": 9, "coverUrl": "https://img.example/c.jpg"}],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        folder = os.path.join(server.chapters_dir(self.tmp), server.chapter_key(self.path))
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "000000.json"), "w", encoding="utf-8") as f:
+            json.dump({"index": 0, "title": "第1章", "text": "正文"}, f, ensure_ascii=False)
+
+    def test_epub_embeds_real_cover(self):
+        import unittest.mock as mock
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+        with mock.patch.object(ex, "fetch_remote_bytes", return_value=(fake_png, "image/png")):
+            data = ex.build_epub(self.tmp, self.path, "有封面", "A")
+        z = zipfile.ZipFile(io.BytesIO(data))
+        self.assertIn("OEBPS/cover.png", z.namelist())
+        self.assertIn("<img", z.read("OEBPS/cover.xhtml").decode("utf-8"))
+
+    def test_opds_has_cover_link(self):
+        feed = ex.opds_feed(self.tmp, "https://sync.example.com")
+        self.assertIn("/opds/cover/", feed)
+        self.assertIn("http://opds-spec.org/image", feed)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -194,6 +194,9 @@ class SyncService {
           format: BookFormat.online,
           path: path,
           sourceUrl: (meta['sourceUrl'] ?? '').toString(),
+          coverUrl: (item['coverUrl'] ?? '').toString().isEmpty
+              ? null
+              : (item['coverUrl'] ?? '').toString(),
           chapters: sorted,
           chapterIndex: idx.clamp(0, sorted.length - 1),
           lastReadAt: (item['lastReadAt'] as num?)?.toInt() ?? 0,

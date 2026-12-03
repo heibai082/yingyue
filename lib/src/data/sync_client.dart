@@ -44,6 +44,7 @@ Map<String, dynamic> buildSyncPayload({
           'lastReadAt': b.lastReadAt,
           'finished': b.finished,
           'group': b.group,
+          'coverUrl': b.coverUrl,
           'total': b.chapterCount,
           'format': b.format.name,
         },

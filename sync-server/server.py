@@ -422,6 +422,8 @@ def add_book(udir, payload):
                 b["author"] = payload["author"]
             if chapters:
                 b["total"] = len(chapters)
+            if payload.get("coverUrl"):
+                b["coverUrl"] = payload["coverUrl"]
             b["lastReadAt"] = now
             break
     else:
@@ -437,6 +439,7 @@ def add_book(udir, payload):
             "group": payload.get("group") or "",
             "total": len(chapters) if chapters else (payload.get("total") or 0),
             "format": "online",
+            "coverUrl": payload.get("coverUrl") or "",
         })
     st["books"] = books
     st["updatedAt"] = now
@@ -851,6 +854,25 @@ class Handler(BaseHTTPRequestHandler):
             base = PUBLIC_URL or ("http://" + (self.headers.get("Host") or "localhost:8090"))
             body = server_extras.opds_feed(udir, base, page=page)
             return self._send(200, body, "application/atom+xml;profile=opds-catalog; charset=utf-8")
+        if path.startswith("/opds/cover/"):
+            key = path[len("/opds/cover/"):]
+            st0 = load_state(udir)
+            target = None
+            cover_url = ""
+            for b in st0.get("books") or []:
+                if chapter_key(b.get("path") or "") == key:
+                    target = b.get("path")
+                    cover_url = b.get("coverUrl") or ""
+                    break
+            if not target:
+                return self._send(404, b"")
+            data = server_extras.get_cover_bytes(udir, target, cover_url)
+            if not data:
+                return self._send(404, b"")
+            return self._send(
+                200, data, "image/jpeg",
+                {"Cache-Control": "public, max-age=86400"},
+            )
         if path.startswith("/opds/book/"):
             name = path[len("/opds/book/"):]
             if not (name.endswith(".txt") or name.endswith(".epub")):
