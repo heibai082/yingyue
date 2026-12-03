@@ -157,5 +157,26 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(items[0]["chapterIndex"], 3)
 
 
+
+
+    def test_epub_volumes_and_cover(self):
+        path = "https://example.com/book/vol"
+        server.save_state(self.tmp, {
+            "books": [{"path": path, "title": "分卷书", "author": "A", "lastReadAt": 9, "total": 3}],
+            "bookmarks": [], "devices": {}, "stats": {},
+        })
+        folder = os.path.join(server.chapters_dir(self.tmp), server.chapter_key(path))
+        os.makedirs(folder, exist_ok=True)
+        for i, title in enumerate(["第01卷 开端", "第1话", "第2话"]):
+            with open(os.path.join(folder, "%06d.json" % i), "w", encoding="utf-8") as f:
+                json.dump({"index": i, "title": title, "text": "正文%d" % i}, f, ensure_ascii=False)
+        data = ex.build_epub(self.tmp, path, "分卷书", "A")
+        z = zipfile.ZipFile(io.BytesIO(data))
+        self.assertIn("OEBPS/cover.xhtml", z.namelist())
+        nav = z.read("OEBPS/nav.xhtml").decode("utf-8")
+        self.assertIn("第01卷 开端", nav)
+        self.assertEqual(nav.count("<ol>"), 2)  # 外层 + 卷内层
+
+
 if __name__ == "__main__":
     unittest.main()

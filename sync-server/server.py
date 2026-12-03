@@ -692,6 +692,14 @@ class Handler(BaseHTTPRequestHandler):
             if not u:
                 return self._json({"error": "unauthorized"}, 401)
             return self._json({"user": u, "role": self._role()})
+        if path == "/metrics":
+            if self._role() == "guest":
+                return self._send(403, b"forbidden", "text/plain; charset=utf-8")
+            return self._send(
+                200,
+                server_extras.metrics_text(),
+                "text/plain; version=0.0.4; charset=utf-8",
+            )
         if path == "/api/metrics":
             if self._role() == "guest":
                 return self._json({"error": "forbidden"}, 403)

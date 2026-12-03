@@ -153,3 +153,10 @@ environment:
 - **笔记/标注**：`GET /notes?path=`、`POST /notes`、`DELETE /notes/<id>`（访客只读）
 - **指标**：`GET /api/metrics`（请求数、错误数、状态码分布、Top 路径、P95）
 - **访问码**：`ACCESS_CODE` 环境变量，非空时面板可用访问码登录（只读 guest）
+
+## EPUB 封面 / 分卷 / Prometheus
+
+- EPUB 带**纯文字封面页**（`cover.xhtml`，OPF 里 `meta name="cover"`），并按标题里的「卷」生成**分卷目录**
+- 书名/作者来自书架元数据；真正的封面图需要 App 把封面地址同步上来（目前没有），所以先用文字封面
+- `GET /metrics`：Prometheus 文本格式（`yingyue_requests_total`、`errors_total`、`p95`、按路径/状态码）
+  - 与 `/api/metrics` 同源数据；访客 403

@@ -333,8 +333,31 @@ def _xhtml_escape(text):
     )
 
 
+_VOL_RE = re.compile("卷")
+
+
+def _group_volumes(chapters):
+    """按标题里的「卷」分组：返回 [(卷名, [章节...])]。没有卷就一组。"""
+    groups = []
+    current = None
+    for ch in chapters:
+        title = ch.get("title") or ""
+        if _VOL_RE.search(title):
+            # 卷标题本身如果有正文（有些站点把卷当一章），也保留
+            current = (title.strip(), [ch] if (ch.get("text") or "").strip() else [])
+            groups.append(current)
+        else:
+            if current is None:
+                current = ("正文", [])
+                groups.append(current)
+            current[1].append(ch)
+    # 只有卷标题、没有章节的组去掉
+    return [(name, items) for name, items in groups if items]
+
+
 def build_epub(udir, path, title="", author=""):
-    """用已缓存章节拼一个最小可用 EPUB 2。"""
+    """用已缓存章节拼 EPUB：按「卷」分目录，带一个纯文字封面。"""
+    import io
     import zipfile
 
     chapters = _chapter_entries(udir, path)
@@ -351,28 +374,45 @@ def build_epub(udir, path, title="", author=""):
         'media-type="application/oebps-package+xml"/></rootfiles></container>'
     ).encode("utf-8")
 
-    manifest = []
-    spine = []
-    nav = []
-    for i, ch in enumerate(chapters):
-        fname = "ch%04d.xhtml" % i
-        body = (
-            '<?xml version="1.0" encoding="UTF-8"?>'
-            '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>%s</title></head>'
-            "<body><h2>%s</h2><p>%s</p></body></html>"
-            % (
-                _xhtml_escape(ch["title"]),
-                _xhtml_escape(ch["title"]),
-                _xhtml_escape(ch["text"]).replace("\n", "</p><p>"),
+    cover_title = _xhtml_escape(title or path)
+    files["OEBPS/cover.xhtml"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>封面</title></head>'
+        '<body style="margin:0;text-align:center;background:#f7f7f7">'
+        '<div style="padding-top:35%%"><div style="font-size:28px;font-weight:bold">%s</div>'
+        '<div style="font-size:14px;color:#666;margin-top:12px">%s</div>'
+        '<div style="font-size:12px;color:#999;margin-top:40px">嘤阅导出</div></div>'
+        "</body></html>"
+        % (cover_title, _xhtml_escape(author))
+    ).encode("utf-8")
+
+    manifest = ['<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>']
+    spine = ['<itemref idref="cover"/>']
+    nav_groups = []
+    n = 0
+    for vol_name, items in _group_volumes(chapters):
+        nav_items = []
+        for ch in items:
+            fname = "ch%04d.xhtml" % n
+            body = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>%s</title></head>'
+                "<body><h2>%s</h2><p>%s</p></body></html>"
+                % (
+                    _xhtml_escape(ch["title"]),
+                    _xhtml_escape(ch["title"]),
+                    _xhtml_escape(ch["text"]).replace("\n", "</p><p>"),
+                )
             )
-        )
-        files["OEBPS/" + fname] = body.encode("utf-8")
-        manifest.append(
-            '<item id="c%d" href="%s" media-type="application/xhtml+xml"/>' % (i, fname)
-        )
-        spine.append('<itemref idref="c%d"/>' % i)
-        nav.append(
-            '<li><a href="%s">%s</a></li>' % (fname, _xhtml_escape(ch["title"]))
+            files["OEBPS/" + fname] = body.encode("utf-8")
+            manifest.append(
+                '<item id="c%d" href="%s" media-type="application/xhtml+xml"/>' % (n, fname)
+            )
+            spine.append('<itemref idref="c%d"/>' % n)
+            nav_items.append('<li><a href="%s">%s</a></li>' % (fname, _xhtml_escape(ch["title"])))
+            n += 1
+        nav_groups.append(
+            '<li><span>%s</span><ol>%s</ol></li>' % (_xhtml_escape(vol_name), "".join(nav_items))
         )
 
     files["OEBPS/nav.xhtml"] = (
@@ -380,7 +420,7 @@ def build_epub(udir, path, title="", author=""):
         '<html xmlns="http://www.w3.org/1999/xhtml" '
         'xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目录</title></head>'
         '<body><nav epub:type="toc"><h1>目录</h1><ol>%s</ol></nav></body></html>'
-        % "".join(nav)
+        % "".join(nav_groups)
     ).encode("utf-8")
 
     files["OEBPS/content.opf"] = (
@@ -389,6 +429,7 @@ def build_epub(udir, path, title="", author=""):
         '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
         '<dc:title>%s</dc:title><dc:creator>%s</dc:creator>'
         '<dc:identifier id="bid">urn:yingyue:%s</dc:identifier><dc:language>zh</dc:language>'
+        '<meta name="cover" content="cover"/>'
         "</metadata><manifest>"
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml"/>'
         "%s</manifest><spine>%s</spine></package>"
@@ -401,11 +442,8 @@ def build_epub(udir, path, title="", author=""):
         )
     ).encode("utf-8")
 
-    import io
-
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        # mimetype 必须第一个、不压缩
         z.writestr("mimetype", files.pop("mimetype"), compress_type=zipfile.ZIP_STORED)
         for name, data in files.items():
             z.writestr(name, data, compress_type=zipfile.ZIP_DEFLATED)
@@ -546,3 +584,24 @@ def metrics_snapshot():
         "p95ms": p95,
         "uptimeSec": int(time.time()) - METRICS["started_at"],
     }
+
+def metrics_text():
+    """Prometheus 文本格式（够 scrape 用）。"""
+    snap = metrics_snapshot()
+    lines = [
+        "# HELP yingyue_requests_total 总请求数",
+        "# TYPE yingyue_requests_total counter",
+        "yingyue_requests_total %d" % snap["requests"],
+        "# TYPE yingyue_errors_total counter",
+        "yingyue_errors_total %d" % snap["errors"],
+        "# TYPE yingyue_request_duration_ms gauge",
+        'yingyue_request_duration_ms{quantile="0.95"} %d' % snap["p95ms"],
+        "# TYPE yingyue_uptime_seconds gauge",
+        "yingyue_uptime_seconds %d" % snap["uptimeSec"],
+    ]
+    for path, count in snap["topPaths"]:
+        safe = str(path).replace("\\", "\\\\").replace('"', '\\"')
+        lines.append('yingyue_requests_by_path{path="%s"} %d' % (safe, count))
+    for status, count in snap["byStatus"].items():
+        lines.append('yingyue_requests_by_status{status="%s"} %d' % (status, count))
+    return "\n".join(lines) + "\n"
