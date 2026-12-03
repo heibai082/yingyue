@@ -675,6 +675,19 @@ class Handler(BaseHTTPRequestHandler):
                 "users": len(set(TOKENS.values())),
                 "features": ["state", "backups", "webdav", "multi-user"],
             })
+        if path == "/users/auth":
+            u = server_extras.kosync_auth(self.headers, TOKENS, UI_USER)
+            if not u:
+                return self._json({"error": "unauthorized"}, 401)
+            return self._json({"authorized": "OK"})
+        if path.startswith("/syncs/progress/"):
+            doc = urllib.parse.unquote(path[len("/syncs/progress/"):])
+            if not server_extras.kosync_auth(self.headers, TOKENS, UI_USER):
+                return self._json({"error": "unauthorized"}, 401)
+            data = server_extras.kosync_get(udir, doc)
+            if not data:
+                return self._json({"error": "not found"}, 404)
+            return self._json(data)
         user = self._require_user()
         if user is None:
             return
@@ -786,19 +799,6 @@ class Handler(BaseHTTPRequestHandler):
                 "text/plain; charset=utf-8",
                 {"Content-Disposition": 'attachment; filename="book.txt"'},
             )
-        if path == "/users/auth":
-            u = server_extras.kosync_auth(self.headers, TOKENS, UI_USER)
-            if not u:
-                return self._json({"error": "unauthorized"}, 401)
-            return self._json({"authorized": "OK"})
-        if path.startswith("/syncs/progress/"):
-            doc = urllib.parse.unquote(path[len("/syncs/progress/"):])
-            if not server_extras.kosync_auth(self.headers, TOKENS, UI_USER):
-                return self._json({"error": "unauthorized"}, 401)
-            data = server_extras.kosync_get(udir, doc)
-            if not data:
-                return self._json({"error": "not found"}, 404)
-            return self._json(data)
         if path == "/api/books/meta":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             p = (q.get("path") or [""])[0]
