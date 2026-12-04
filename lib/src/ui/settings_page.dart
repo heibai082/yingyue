@@ -995,69 +995,91 @@ class _SettingsPageState extends State<SettingsPage> {
             builder: (_, _) => Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.link_rounded),
-                  title: const Text('源仓库地址', style: TextStyle(fontSize: 14)),
-                  subtitle: Text(
-                    _hubLabel(
-                      widget.prefs.sourceHubUrls.trim().isEmpty
-                          ? widget.prefs.sourceHubUrl
-                          : widget.prefs.sourceHubUrls,
+                // 开了同步服务器：拉新与体检都在 NAS 上跑（0.68 起），
+                // 手机侧只保留「每天拉一次结果」，源仓库地址与手动拉新入口随之收起
+                if (widget.prefs.syncEnabled)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, bottom: 4),
+                    child: Text(
+                      '已由 NAS 每日维护：拉新合集与书源体检都在服务器上跑（每天 03:00），'
+                      '手机只在每天首次打开时拉一次结果。',
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.6,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                    style: const TextStyle(fontSize: 12),
                   ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => _editHubUrl(context),
-                ),
+                if (!widget.prefs.syncEnabled)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.link_rounded),
+                    title: const Text('源仓库地址', style: TextStyle(fontSize: 14)),
+                    subtitle: Text(
+                      _hubLabel(
+                        widget.prefs.sourceHubUrls.trim().isEmpty
+                            ? widget.prefs.sourceHubUrl
+                            : widget.prefs.sourceHubUrls,
+                      ),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _editHubUrl(context),
+                  ),
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   value: widget.prefs.autoSyncSources,
                   onChanged: (v) => widget.prefs.setAutoSyncSources(v),
                   title: const Text('每天自动同步书源', style: TextStyle(fontSize: 14)),
                   subtitle: Text(
-                    widget.prefs.lastSourceSyncDay.isEmpty
-                        ? '每天首次打开：拉 24 小时内的新书源 → 体检（连续失败 2 次自动删，后台跑不挡看书）'
-                        : '上次同步 ${widget.prefs.lastSourceSyncDay} · '
-                              '拉新 → 全量体检，连续失败 2 次自动删',
+                    // 说明必须跟着真实行为走：没开同步服务器时才是「本地拉新 + 体检」
+                    widget.prefs.syncEnabled
+                        ? (widget.prefs.lastSourcePullDay.isEmpty
+                              ? '每天首次打开：从 NAS 拉一次书源（拉新与体检都在服务器上做，手机不联网抓源）'
+                              : '上次从 NAS 拉取 ${widget.prefs.lastSourcePullDay} · 拉新与体检都在服务器上完成')
+                        : (widget.prefs.lastSourceSyncDay.isEmpty
+                              ? '每天首次打开：拉 24 小时内的新书源 → 体检（连续失败 2 次自动删，后台跑不挡看书）'
+                              : '上次同步 ${widget.prefs.lastSourceSyncDay} · '
+                                    '拉新 → 全量体检，连续失败 2 次自动删'),
                     style: const TextStyle(fontSize: 12),
                   ),
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.sync_rounded),
-                  title: const Text(
-                    '同步源仓库（只拉新）',
-                    style: TextStyle(fontSize: 14),
+                if (!widget.prefs.syncEnabled)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.sync_rounded),
+                    title: const Text(
+                      '同步源仓库（只拉新）',
+                      style: TextStyle(fontSize: 14),
+                    ),
+                    subtitle: AnimatedBuilder(
+                      animation: widget.sourceStore,
+                      builder: (_, _) {
+                        final deleted = widget.sourceStore.deletedTodayCount;
+                        final empty = widget.sourceStore.sources.isEmpty;
+                        return Text(
+                          empty
+                              ? '书架还没有书源：第一次会先补最近 2 天的一批作为基础源；'
+                                    '之后只拉 24 小时内的新合集'
+                              : '下载源仓库 24 小时内的新合集并并入书源，不体检；后台跑，不挡操作'
+                                    '${deleted > 0 ? '\n今天删过 $deleted 个，同步时不会再加回来' : ''}',
+                          style: const TextStyle(fontSize: 12),
+                        );
+                      },
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: '查看上次新增了哪些源',
+                          onPressed: () => _showLastAdded(context),
+                          icon: const Icon(Icons.list_alt_rounded, size: 20),
+                        ),
+                        const Icon(Icons.chevron_right_rounded),
+                      ],
+                    ),
+                    onTap: () => _syncSourcesNow(context),
                   ),
-                  subtitle: AnimatedBuilder(
-                    animation: widget.sourceStore,
-                    builder: (_, _) {
-                      final deleted = widget.sourceStore.deletedTodayCount;
-                      final empty = widget.sourceStore.sources.isEmpty;
-                      return Text(
-                        empty
-                            ? '书架还没有书源：第一次会先补最近 2 天的一批作为基础源；'
-                                  '之后只拉 24 小时内的新合集'
-                            : '下载源仓库 24 小时内的新合集并并入书源，不体检；后台跑，不挡操作'
-                                  '${deleted > 0 ? '\n今天删过 $deleted 个，同步时不会再加回来' : ''}',
-                        style: const TextStyle(fontSize: 12),
-                      );
-                    },
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: '查看上次新增了哪些源',
-                        onPressed: () => _showLastAdded(context),
-                        icon: const Icon(Icons.list_alt_rounded, size: 20),
-                      ),
-                      const Icon(Icons.chevron_right_rounded),
-                    ],
-                  ),
-                  onTap: () => _syncSourcesNow(context),
-                ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.health_and_safety_outlined),
