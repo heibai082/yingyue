@@ -25,8 +25,10 @@ class SyncService {
     this.sources,
     SyncClient? client,
     String platform = 'android',
+    Duration sourcePushDelay = const Duration(seconds: 5),
   }) : _client = client,
-       _platform = platform {
+       _platform = platform,
+       _sourcePushDelay = sourcePushDelay {
     if (client != null) {
       _clientKey =
           '${prefs.syncBaseUrl}|${prefs.syncLanUrl}|${prefs.syncToken}';
@@ -40,6 +42,9 @@ class SyncService {
   final SourceStore? sources;
   final String _platform;
 
+  /// 书源变更后多久回传 NAS（防抖）。测试里传 [Duration.zero] 便于断言。
+  final Duration _sourcePushDelay;
+
   SyncClient? _client;
   String _clientKey = '';
   Timer? _debounce;
@@ -47,6 +52,16 @@ class SyncService {
   bool _applyingRemote = false;
   bool _busy = false;
   Set<String>? _uploaded;
+
+  /// 书源变更后回传 NAS 用的防抖计时器。
+  Timer? _sourceDebounce;
+
+  /// 正在从 NAS 拉书源：这期间本地产生的变更（addAll / removeMany）不要回传，
+  /// 否则刚拉下来的内容会被原样推回去，白跑一趟。
+  bool _suppressSourcePush = false;
+
+  /// 上次回传时的书源指纹，用来跳过「只是重新 load 一遍」的假变更。
+  String? _lastSourceSig;
 
   bool get enabled => prefs.syncEnabled && prefs.syncBaseUrl.trim().isNotEmpty;
 
@@ -70,6 +85,10 @@ class SyncService {
     store.addListener(_onLocalChange);
     marks?.addListener(_onLocalChange);
     stats?.addListener(_onLocalChange);
+    // 书源也纳入同步：手机上手动导入 / 编辑的书源要回流到 NAS，
+    // 否则它们不在服务器的库里，每日任务既不会体检也不会维护。
+    _lastSourceSig = _sourceSignature();
+    sources?.addListener(_onSourcesChange);
   }
 
   void stop() {
@@ -78,7 +97,9 @@ class SyncService {
     store.removeListener(_onLocalChange);
     marks?.removeListener(_onLocalChange);
     stats?.removeListener(_onLocalChange);
+    sources?.removeListener(_onSourcesChange);
     _debounce?.cancel();
+    _sourceDebounce?.cancel();
   }
 
   void _onLocalChange() {
@@ -87,6 +108,29 @@ class SyncService {
     _debounce = Timer(const Duration(seconds: 3), () {
       unawaited(push(silent: true));
     });
+  }
+
+  /// 书源变了：防抖 5 秒后回传到 NAS。
+  ///
+  /// 服务端是合并语义（不删服务端已有的源），所以这里推全量是安全的；
+  /// 只有「指纹真的变了」才推，避免每次启动重新 load 也触发一次 12MB 上传。
+  void _onSourcesChange() {
+    if (_suppressSourcePush || !enabled) return;
+    final sig = _sourceSignature();
+    if (sig == _lastSourceSig) return;
+    _sourceDebounce?.cancel();
+    _sourceDebounce = Timer(_sourcePushDelay, () {
+      _lastSourceSig = _sourceSignature();
+      unawaited(pushSources());
+    });
+  }
+
+  /// 书源指纹：数量 + 全部 URL 的散列。够判断「有没有真的变」，又不贵。
+  String _sourceSignature() {
+    final s = sources;
+    if (s == null) return '';
+    final urls = [for (final x in s.sources) x.bookSourceUrl]..sort();
+    return '${urls.length}:${urls.join('|').hashCode}';
   }
 
   Map<String, dynamic> _payload() => buildSyncPayload(
@@ -231,6 +275,7 @@ class SyncService {
   Future<({int added, int removed})> pullSources() async {
     final s = sources;
     if (!enabled || s == null) return (added: 0, removed: 0);
+    _suppressSourcePush = true;
     try {
       final items = await client.fetchSources();
       if (items.isEmpty) return (added: 0, removed: 0);
@@ -259,6 +304,10 @@ class SyncService {
     } catch (e) {
       debugPrint('[sync] pull sources failed: $e');
       return (added: 0, removed: 0);
+    } finally {
+      // 拉完更新指纹，免得刚同步完又被当成「本地有变化」推回去
+      _lastSourceSig = _sourceSignature();
+      _suppressSourcePush = false;
     }
   }
 

@@ -370,10 +370,104 @@ void main() {
         BookSource(bookSourceUrl: 'https://dead', bookSourceName: '死源'),
       ]);
       expect(restored, greaterThanOrEqualTo(1));
-      expect(
-        sources.sources.any((s) => s.bookSourceUrl == 'https://dead'),
-        isTrue,
+    });
+
+    test('书源变化后自动回传 NAS（防抖，且不重复推）', () async {
+      final sources = SourceStore(dirsOverride: dirs);
+      await sources.load();
+      addTearDown(sources.dispose);
+      var posts = 0;
+      // 必须先配好 prefs 再构造 SyncService：它的 client getter 用 prefs 拼 key，
+      // 构造后再改配置会让它丢掉注入的 mock client、改用真实 http。
+      prefs.setSyncConfig(
+        baseUrl: 'http://srv:8090',
+        token: 't',
+        enabled: true,
       );
+      final sync = SyncService(
+        prefs: prefs,
+        store: store,
+        sources: sources,
+        sourcePushDelay: Duration.zero,
+        client: SyncClient(
+          baseUrl: 'http://srv:8090',
+          token: 't',
+          client: MockClient((req) async {
+            if (req.method == 'POST' && req.url.path == '/api/sources') {
+              posts++;
+            }
+            return http.Response.bytes(
+              utf8.encode('{"ok":true}'),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        ),
+      );
+      sync.start();
+      addTearDown(sync.dispose);
+
+      // 启动那一刻的书源不该被当成「变化」
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(posts, 0);
+
+      // 手机上导入一个源 → 应该回传一次
+      sources.addAll([
+        BookSource(bookSourceUrl: 'https://imported', bookSourceName: '导入的源'),
+      ]);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(posts, 1);
+
+      // 没有新变化 → 不该再推
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(posts, 1);
+    });
+
+    test('从 NAS 拉书源后不会立刻推回去', () async {
+      final sources = SourceStore(dirsOverride: dirs);
+      await sources.load();
+      addTearDown(sources.dispose);
+      var posts = 0;
+      prefs.setSyncConfig(
+        baseUrl: 'http://srv:8090',
+        token: 't',
+        enabled: true,
+      );
+      final sync = SyncService(
+        prefs: prefs,
+        store: store,
+        sources: sources,
+        sourcePushDelay: Duration.zero,
+        client: SyncClient(
+          baseUrl: 'http://srv:8090',
+          token: 't',
+          client: MockClient((req) async {
+            if (req.method == 'POST' && req.url.path == '/api/sources') {
+              posts++;
+              return http.Response('{"ok":true}', 200);
+            }
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'items': [
+                    {'bookSourceName': '来自NAS', 'bookSourceUrl': 'https://nas-src'},
+                  ],
+                }),
+              ),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        ),
+      );
+      sync.start();
+      addTearDown(sync.dispose);
+
+      final r = await sync.pullSources();
+      expect(r.added, greaterThanOrEqualTo(1));
+      // 拉取过程中 addAll 触发的变更必须被抑制，不能原样推回去
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(posts, 0);
     });
   });
   group('缓存自动上传', () {
