@@ -189,6 +189,8 @@ Copy-Item build\app\outputs\flutter-apk\app-release.apk D:\share\YingYue-0.xx-ar
 | `D:\share\YingYue-0.67-arm64.apk` | 当前最新安装包（历史 0.34–0.67 都在 `D:\share`） |
 | `D:\share\yingyue-handoff-2026-12-04.md` | 本文件 |
 | `D:\share\SHA256SUMS-2026-12-04.txt` | 上述文件校验和 |
+| `D:\share\YingYue-APK-索引.txt` | 0.34–0.67 全部 APK 清单 |
+| NAS `/volume3/docker/yingyue-sync/backups/data-2026-12-04.tgz` | 服务端运行数据（71 MB，state/章节/封面/笔记/令牌等） |
 
 NAS 上的运行数据（不在备份里，需要单独备份）：
 
