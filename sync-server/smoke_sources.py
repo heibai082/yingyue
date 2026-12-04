@@ -111,14 +111,17 @@ def main():
         check("sources 好源无 removedAt", "removedAt" not in items.get("https://good", {}))
         check("sources 带 healthUpdatedAt", body.get("healthUpdatedAt") == 111)
 
-        # POST 上传带 health 的条目：health 必须被丢弃
+        # POST 默认**合并**：只推 bad，good 必须保留
+        # （2026-12-04 事故：App 只有 1002 条、服务端 1254 条，一次同步删掉 252 条真实书源）
         st, body = call(port, "/api/sources", "POST", {"items": [
             {"bookSourceUrl": "https://bad", "bookSourceName": "坏源",
              "healthFailCount": 0, "healthCheckedAt": 999999, "healthError": ""},
         ]})
-        check("POST sources 成功", body.get("ok") is True, str(body))
+        check("POST 成功且为 merge 模式", body.get("mode") == "merge", str(body))
         with open(os.path.join(udir, "sources.json"), encoding="utf-8") as f:
             saved = json.load(f)
+        urls = {s["bookSourceUrl"] for s in saved}
+        check("merge 模式下没传的源要保留", urls == {"https://bad", "https://good"}, str(urls))
         check("POST 后本地文件没被写入 health",
               all("healthFailCount" not in s and "healthCheckedAt" not in s for s in saved),
               str(saved))
@@ -127,10 +130,16 @@ def main():
         check("POST 后服务端结论仍在（没被清零）",
               items.get("https://bad", {}).get("healthFailCount") == 2)
 
-        # 墓碑：POST 里消失的好源要被记下来，防止每日任务合回来
         removed_file = os.path.join(udir, "sources_removed.json")
-        check("墓碑文件生成", os.path.isfile(removed_file),
-              open(removed_file, encoding="utf-8").read() if os.path.isfile(removed_file) else "")
+        check("merge 模式不写墓碑", not os.path.isfile(removed_file))
+
+        # 只有显式 ?replace=1 才整体替换，并把消失的记墓碑
+        st, body = call(port, "/api/sources?replace=1", "POST", {"items": [
+            {"bookSourceUrl": "https://bad", "bookSourceName": "坏源"},
+        ]})
+        check("replace 模式只留 1 条", body.get("count") == 1, str(body))
+        tomb = open(removed_file, encoding="utf-8").read() if os.path.isfile(removed_file) else ""
+        check("replace 模式把消失的源记成墓碑", "https://good" in tomb, tomb[:120])
 
         st, body = call(port, "/api/sources/daily")
         check("daily 有 lastDay 字段", "lastDay" in body, str(body))

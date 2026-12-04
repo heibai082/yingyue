@@ -1493,21 +1493,40 @@ class Handler(BaseHTTPRequestHandler):
             # 传输层分不清「没传」和「传了 0」，不丢的话 NAS 判死的源
             # 每同步一次就会复活（App 侧 0.16 修过同一个坑）。
             items = [source_health.strip_client_health(s) for s in data if isinstance(s, dict)]
-            # 这次推送里消失的书源记成墓碑，7 天内不让每日任务合回来
-            try:
-                old_urls = {
-                    (s.get("bookSourceUrl") or "").strip()
-                    for s in source_daily.load_sources(udir)
-                }
-                new_urls = {(s.get("bookSourceUrl") or "").strip() for s in items}
-                gone = [u for u in old_urls - new_urls if u]
-                if gone:
-                    source_daily.remember_removed(udir, gone)
-            except Exception as e:
-                print("[sources] 记录墓碑失败：%s" % e)
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            replace = (q.get("replace") or [""])[0] == "1"
+
+            # 默认**合并**而不是整体替换。
+            # 2026-12-04 出过一次事故：App 侧只有 1002 条、服务端 1254 条，
+            # 一次「立即同步」把服务端多出的 252 条真实书源全删了，而且墓碑只存
+            # URL 不存规则，等于规则永久丢失（后来从 backups/data-*.tgz 才捞回来）。
+            # 客户端数据可能因为换机 / 数据没拉全而少于服务端，所以**不能拿它当全集**。
+            # 只有显式带 ?replace=1 才整体替换（并把消失的记墓碑）。
+            old = source_daily.load_sources(udir)
+            if replace:
+                try:
+                    old_urls = {(s.get("bookSourceUrl") or "").strip() for s in old}
+                    new_urls = {(s.get("bookSourceUrl") or "").strip() for s in items}
+                    gone = [u for u in old_urls - new_urls if u]
+                    if gone:
+                        source_daily.remember_removed(udir, gone)
+                except Exception as e:
+                    print("[sources] 记录墓碑失败：%s" % e)
+                final = items
+                added = updated = 0
+            else:
+                final, added, updated, _skipped = source_daily.merge_sources(
+                    old, items, source_daily.load_removed(udir)
+                )
             with open(os.path.join(udir, "sources.json"), "w", encoding="utf-8") as fh:
-                json.dump(items, fh, ensure_ascii=False)
-            return self._json({"ok": True, "count": len(items)})
+                json.dump(final, fh, ensure_ascii=False)
+            return self._json({
+                "ok": True,
+                "count": len(final),
+                "added": added,
+                "updated": updated,
+                "mode": "replace" if replace else "merge",
+            })
         if path == "/api/sources/daily/run":
             # 手动触发一轮（App / 面板上的「立即同步书源」）。异步跑，立刻返回。
             if SOURCE_DAILY_RUNNING.is_set():
