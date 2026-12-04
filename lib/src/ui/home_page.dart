@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:io';
 
 import '../source/subscription_link.dart';
@@ -272,13 +272,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  /// 每天第一次打开 App：拉源仓库 24 小时内的新合集 → 并入 → 全量体检
-  /// （同一个源连续失败 2 次会被自动删除）。
+  /// 每天第一次打开 App：处理书源。
+  ///
+  /// - **开了同步服务（NAS）**：拉新和体检都在 NAS 上跑（`sync-server/source_daily.py`），
+  ///   手机只从 NAS 拉一次结果：新源并入，NAS 判定失效的源（连续失败 2 次）本地移除。
+  /// - **没开同步服务**：保持原来的本地兜底 —— 拉源仓库 24 小时内的新合集 → 并入 → 全量体检
+  ///   （同一个源连续失败 2 次会被自动删除）。
   ///
   /// 延迟 8 秒：避开开屏动画与首屏加载，也不跟启动时的更新检查抢网络；
   /// 测试环境不排期（FLUTTER_TEST 下保持完全离线可复现）。
   void _scheduleDailySourceSync() {
     if (Platform.environment['FLUTTER_TEST'] == 'true') return;
+    if (widget.prefs.syncEnabled) {
+      _scheduleDailySourcePull();
+      return;
+    }
     final sync = DailySourceSync(
       store: widget.sourceStore,
       prefs: widget.prefs,
@@ -286,6 +294,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!sync.isDue()) return;
     _sourceSyncTimer = Timer(const Duration(seconds: 8), () {
       unawaited(_runDailySourceSync(sync));
+    });
+  }
+
+  /// 每天第一次打开时从 NAS 拉一次书源。
+  ///
+  /// 体检结论已经在服务端算好（`healthFailCount` / `removedAt` 随书源一起下发），
+  /// 这里不做任何探测，只合并 + 移除，几秒钟就结束，不占手机流量。
+  void _scheduleDailySourcePull() {
+    if (Platform.environment['FLUTTER_TEST'] == 'true') return;
+    if (!widget.prefs.autoSyncSources) return;
+    final today = DailySourceSync.dayKey(DateTime.now());
+    if (widget.prefs.lastSourcePullDay == today) return;
+    _sourceSyncTimer = Timer(const Duration(seconds: 8), () async {
+      if (!mounted || !widget.prefs.agreementAccepted) return;
+      if (kPetGuideActive.value || kPetEggActive.value) return;
+      // 先占坑再干活：中途被杀也不会同一天反复拉
+      widget.prefs.setSourcePullDay(today);
+      final r = await _sync.pullSources();
+      if (!mounted) return;
+      if (r.added == 0 && r.removed == 0) return;
+      final parts = <String>[
+        if (r.added > 0) '${r.added} 个',
+        if (r.removed > 0) '移除 ${r.removed} 个失效源',
+      ];
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('书源已从 NAS 更新：${parts.join(' · ')}')),
+      );
     });
   }
 

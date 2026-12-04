@@ -1,4 +1,4 @@
-﻿// 缓存自动上传（0.56）：把「已缓存但还没上传」的章节在后台补齐，不用手动点。
+// 缓存自动上传（0.56）：把「已缓存但还没上传」的章节在后台补齐，不用手动点。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -224,25 +224,41 @@ class SyncService {
   }
 
   /// 从服务器拉书源并**合并**（按 URL 去重，本地已有的保留）。
-  Future<int> pullSources() async {
+  ///
+  /// NAS 每天跑书源体检（`sync-server/source_daily.py`），连续失败 2 次的条目
+  /// 会带 `removedAt` 一起下发。这里按标记移除 —— 走的是 [SourceStore.removeMany]，
+  /// 所以照样进「今天删过的」撤销池，误杀能在书源管理里恢复。
+  Future<({int added, int removed})> pullSources() async {
     final s = sources;
-    if (!enabled || s == null) return 0;
+    if (!enabled || s == null) return (added: 0, removed: 0);
     try {
       final items = await client.fetchSources();
-      if (items.isEmpty) return 0;
+      if (items.isEmpty) return (added: 0, removed: 0);
+      final removedUrls = <String>[];
       final parsed = <BookSource>[];
       for (final item in items) {
+        final url = (item['bookSourceUrl'] ?? '').toString();
+        if (item['removedAt'] != null) {
+          // 服务端已判定失效：本地移除，但不从服务端删（那边只标记）
+          if (url.isNotEmpty) removedUrls.add(url);
+          continue;
+        }
         try {
           parsed.add(BookSource.fromJson(item));
         } catch (_) {}
       }
-      if (parsed.isEmpty) return 0;
+      var removed = 0;
+      if (removedUrls.isNotEmpty) {
+        removed = s.removeMany(removedUrls);
+        await s.flush();
+      }
+      if (parsed.isEmpty) return (added: 0, removed: removed);
       s.addAll(parsed);
       await s.flush();
-      return parsed.length;
+      return (added: parsed.length, removed: removed);
     } catch (e) {
       debugPrint('[sync] pull sources failed: $e');
-      return 0;
+      return (added: 0, removed: 0);
     }
   }
 

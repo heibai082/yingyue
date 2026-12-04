@@ -34,7 +34,9 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import server_extras
+import source_daily
 import source_engine
+import source_health
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(ROOT, "data"))
@@ -43,7 +45,7 @@ PORT = int(os.environ.get("PORT", "8090"))
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 
 # 版本号（workflow 会读取这个常量）
-SYNC_VERSION = "1.4"
+SYNC_VERSION = "1.5"
 USERS_DIR = os.path.join(DATA_DIR, "users")
 
 # 网页面板：账号密码登录（浏览器记住 30 天），App 仍用 Bearer 令牌
@@ -169,6 +171,9 @@ RATE_LIMIT = {}  # token -> [count, window_start]
 RATE_PER_MIN = int(os.environ.get("RATE_PER_MIN", "120"))
 MAX_POST_BYTES = 64 * 1024 * 1024
 STARTED_AT = time.time()
+
+# 书源每日任务（拉新 + 体检）：同一时刻只允许跑一个，避免两轮体检互相踩
+SOURCE_DAILY_RUNNING = threading.Event()
 
 
 def parse_tokens():
@@ -548,7 +553,8 @@ def safe_name(name):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "YingYueSync/1.3"
+    # 跟着 SYNC_VERSION 走，别再手写一遍（1.4 时就是漏了这里，健康检查报 1.3）
+    server_version = "YingYueSync/%s" % SYNC_VERSION
     protocol_version = "HTTP/1.1"
 
     # ---------- 基础 ----------
@@ -1166,18 +1172,42 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, b"")
         if path == "/api/sources":
             f = os.path.join(udir, "sources.json")
-            if not os.path.isfile(f):
-                return self._json({"items": []})
-            with open(f, "r", encoding="utf-8") as fh:
+            data = []
+            if os.path.isfile(f):
                 try:
-                    data = json.load(fh)
+                    with open(f, "r", encoding="utf-8") as fh:
+                        data = json.load(fh)
                 except Exception:
-                    return self._json({"items": []})
-            if isinstance(data, list):
-                return self._json({"items": data})
+                    data = []
+            extra = {}
             if isinstance(data, dict):
-                return self._json(data)
-            return self._json({"items": []})
+                extra = {k: v for k, v in data.items() if k != "items"}
+                data = data.get("items") or []
+            if not isinstance(data, list):
+                data = []
+            # 把 NAS 体检结论合并进每条书源：healthFailCount / healthCheckedAt /
+            # healthError，以及「连续失败 2 次」时打上的 removedAt（App 据此移除，
+            # 移除动作仍走 App 的撤销池，服务端不物理删条目）
+            health = source_health.load(udir)
+            out = {
+                "items": source_health.merge_into_sources(data, health),
+                "healthUpdatedAt": int(health.get("updatedAt") or 0),
+            }
+            out.update(extra)
+            return self._json(out)
+        if path == "/api/sources/daily":
+            # 最近一次「拉新 + 体检」的结果，给 App 和网页面板看
+            rep = source_daily.load_report(udir)
+            health = source_health.load(udir)
+            return self._json({
+                "lastDay": rep.get("lastDay"),
+                "lastRunAt": rep.get("lastRunAt") or 0,
+                "report": rep.get("report") or {},
+                "history": rep.get("history") or [],
+                "running": SOURCE_DAILY_RUNNING.is_set(),
+                "healthUpdatedAt": int(health.get("updatedAt") or 0),
+                "round": int(health.get("round") or 0),
+            })
         if path == "/api/settings":
             f = os.path.join(udir, "settings.json")
             if not os.path.isfile(f):
@@ -1307,7 +1337,7 @@ class Handler(BaseHTTPRequestHandler):
             rec_r[0] += 1
         else:
             RATE_LIMIT[tok] = [1, now_r]
-        if path in ("/api/state", "/api/chapters", "/api/sources", "/api/settings", "/api/books", "/api/ui/account", "/api/ui/token"):
+        if path in ("/api/state", "/api/chapters", "/api/sources", "/api/settings", "/api/books", "/api/ui/account", "/api/ui/token", "/api/sources/daily/run"):
             if not self._require_editor():
                 return
         if path == "/api/state":
@@ -1456,9 +1486,39 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "bad json"}, 400)
             if isinstance(data, dict) and isinstance(data.get("items"), list):
                 data = data["items"]
+            if not isinstance(data, list):
+                return self._json({"error": "items 必须是数组"}, 400)
+            # 客户端上传的 health 字段一律丢弃，以服务端体检结果为准。
+            # App 的 BookSource.toJson 在 failCount 为 0 时根本不输出这几个键，
+            # 传输层分不清「没传」和「传了 0」，不丢的话 NAS 判死的源
+            # 每同步一次就会复活（App 侧 0.16 修过同一个坑）。
+            items = [source_health.strip_client_health(s) for s in data if isinstance(s, dict)]
+            # 这次推送里消失的书源记成墓碑，7 天内不让每日任务合回来
+            try:
+                old_urls = {
+                    (s.get("bookSourceUrl") or "").strip()
+                    for s in source_daily.load_sources(udir)
+                }
+                new_urls = {(s.get("bookSourceUrl") or "").strip() for s in items}
+                gone = [u for u in old_urls - new_urls if u]
+                if gone:
+                    source_daily.remember_removed(udir, gone)
+            except Exception as e:
+                print("[sources] 记录墓碑失败：%s" % e)
             with open(os.path.join(udir, "sources.json"), "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False)
-            return self._json({"ok": True, "count": len(data) if isinstance(data, list) else 0})
+                json.dump(items, fh, ensure_ascii=False)
+            return self._json({"ok": True, "count": len(items)})
+        if path == "/api/sources/daily/run":
+            # 手动触发一轮（App / 面板上的「立即同步书源」）。异步跑，立刻返回。
+            if SOURCE_DAILY_RUNNING.is_set():
+                return self._json({"ok": False, "error": "已有任务在跑"}, 409)
+            _ud = udir
+
+            def _bg():
+                run_sources_daily(_ud)
+
+            threading.Thread(target=_bg, daemon=True).start()
+            return self._json({"ok": True, "started": True})
         if path == "/api/settings":
             try:
                 data = json.loads(self._body().decode("utf-8-sig"))
@@ -1651,6 +1711,95 @@ def migrate_legacy():
                 pass
 
 
+# ---------- 书源每日任务（拉新 + 体检） ----------
+
+
+def _daily_sources_enabled():
+    return os.environ.get("SOURCES_DAILY", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _daily_sources_hour():
+    try:
+        return max(0, min(23, int(os.environ.get("SOURCES_DAILY_HOUR", "3"))))
+    except Exception:
+        return 3
+
+
+def _daily_target_users():
+    """每日任务跑给谁。
+
+    默认优先 `me`（项目主人自己），其次按 SYNC_TOKENS 里的定义顺序取第一个。
+    **不要用 sorted() 决定**——字母序会把 friend 排在 me 前面，等于每天在替朋友维护书源。
+
+    服务端的书源是按用户目录隔离的，**不做全局共享池**：一旦共享，就从「自己养一份源」
+    变成「向别人提供书源汇集服务」，性质不同。
+    真要多人各跑自己的，设 SOURCES_DAILY_USER=me,friend。
+    """
+    users = list(dict.fromkeys(TOKENS.values()))  # 保持定义顺序
+    want = [
+        x.strip()
+        for x in os.environ.get("SOURCES_DAILY_USER", "").split(",")
+        if x.strip()
+    ]
+    if want:
+        return [u for u in want if u in users]
+    if "me" in users:
+        return ["me"]
+    return users[:1]
+
+
+def run_sources_daily(udir, **kw):
+    """跑一轮每日任务（手动触发和定时都走这里，保证不会并行跑两轮）。"""
+    if SOURCE_DAILY_RUNNING.is_set():
+        return {"ran": False, "error": "已有任务在跑"}
+    SOURCE_DAILY_RUNNING.set()
+    try:
+        kw.setdefault(
+            "keyword",
+            os.environ.get("SOURCES_KEYWORD") or source_health.DEFAULT_KEYWORD,
+        )
+        kw.setdefault("check_max", int(os.environ.get("SOURCES_CHECK_MAX", "300") or 300))
+        kw.setdefault("concurrency", int(os.environ.get("SOURCES_CONCURRENCY", "3") or 3))
+        kw.setdefault("targets_text", os.environ.get("SOURCES_HUBS", ""))
+        kw.setdefault("timeout", int(os.environ.get("SOURCES_TIMEOUT", "8") or 8))
+        # 进度打进容器日志，`docker logs` 就能看到跑到哪一步（拉新可能要好几分钟）
+        kw.setdefault("on_progress", lambda text: print("[sources] %s" % text))
+        rep = source_daily.run(udir, **kw)
+        print("[sources] 每日任务完成：%s" % json.dumps(rep, ensure_ascii=False))
+        return rep
+    except Exception as e:
+        print("[sources] 每日任务失败：%s" % e)
+        return {"ran": False, "error": str(e)}
+    finally:
+        SOURCE_DAILY_RUNNING.clear()
+
+
+def _daily_sources_loop():
+    """每 5 分钟看一眼：到点了没、今天跑过没。
+
+    刻意不用 cron / APScheduler —— 单容器单进程，多一个依赖就多一个会坏的地方。
+    体检本身是几十个请求、几分钟的事，跑在后台线程里，不影响 HTTP 服务。
+    """
+    time.sleep(30)  # 启动后先让服务就绪
+    while True:
+        try:
+            hour = _daily_sources_hour()
+            if not SOURCE_DAILY_RUNNING.is_set():
+                for u in _daily_target_users():
+                    ud = user_dir(u)
+                    if source_daily.is_due(ud, hour=hour):
+                        print("[sources] 开始每日书源任务（用户 %s）" % u)
+                        run_sources_daily(ud)
+        except Exception as e:
+            print("[sources] 每日任务循环出错：%s" % e)
+        time.sleep(300)
+
+
 def main():
     os.makedirs(USERS_DIR, exist_ok=True)
     UI_SESSIONS.update(load_sessions())
@@ -1664,6 +1813,12 @@ def main():
             for name in set(TOKENS.values()):
                 prune_backups(user_dir(name))
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    if _daily_sources_enabled():
+        threading.Thread(target=_daily_sources_loop, daemon=True).start()
+        print(
+            "书源每日任务已启用：每天 %02d:00 之后自动拉新 + 体检（用户 %s）"
+            % (_daily_sources_hour(), ",".join(_daily_target_users()) or "无")
+        )
     print(
         "嘤阅同步服务已启动：http://0.0.0.0:%d  data=%s  用户=%d  备份保留=%d"
         % (PORT, DATA_DIR, len(set(TOKENS.values())), BACKUP_KEEP)

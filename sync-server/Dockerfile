@@ -1,9 +1,12 @@
-﻿FROM python:3.12-slim
+FROM python:3.12-slim
 
 WORKDIR /app
 RUN pip install --no-cache-dir cryptography
 
 COPY server.py source_engine.py server_extras.py ./
+# 书源每日任务：拉新（source_hub）+ 体检（source_health）+ 编排（source_daily）
+# 漏拷任何一个都会在容器里 ModuleNotFoundError 无限重启（1.4 时踩过一次）
+COPY source_hub.py source_health.py source_daily.py ./
 COPY static ./static
 
 ENV DATA_DIR=/data \

@@ -173,12 +173,24 @@ class SourceStore extends ChangeNotifier with ReliablePersistence {
         // （合集里来的 JSON 不带 healthFailCount，直接覆盖会把失败计数清零，
         //  等于「每同步一次死源就又活过来」）
         final existing = _sources[i];
+        // 体检数据「谁更新信谁」：
+        // - 合集 JSON 不带 health（checkedAt = 0）→ 保留本地已有结果，
+        //   否则每同步一次就失败计数清零，死源又活过来（0.16 修过这个坑）；
+        // - NAS 每天跑体检，下发的 healthCheckedAt 更晚 → 采用服务端的结论，
+        //   否则「连续失败 2 次」永远传不回手机。
+        final remoteNewer = s.healthCheckedAt > existing.healthCheckedAt;
         _sources[i] = s.copyWith(
           enabled: existing.enabled,
-          healthFailCount: existing.healthFailCount,
-          healthCheckedAt: existing.healthCheckedAt,
-          healthError: existing.healthError,
-          clearHealthError: existing.healthError == null,
+          healthFailCount: remoteNewer
+              ? s.healthFailCount
+              : existing.healthFailCount,
+          healthCheckedAt: remoteNewer
+              ? s.healthCheckedAt
+              : existing.healthCheckedAt,
+          healthError: remoteNewer ? s.healthError : existing.healthError,
+          clearHealthError: remoteNewer
+              ? s.healthError == null
+              : existing.healthError == null,
         );
         updated++;
       } else {

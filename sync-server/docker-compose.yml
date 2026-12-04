@@ -10,6 +10,12 @@ services:
       - SYNC_TOKEN=change-me            # 改成你自己的令牌（App 里要填一样的）
       - BACKUP_KEEP=14                  # 云端保留最近多少份备份
       - TZ=Asia/Shanghai
+      # 书源每日任务：每天 SOURCES_DAILY_HOUR 点后自动「拉新合集 + 体检」
+      # 判定规则沿用 App 的：测试书名搜不到 → 连续 2 次失败打 removedAt 标记（不物理删除）
+      - SOURCES_DAILY=1
+      - SOURCES_DAILY_HOUR=3
+      - SOURCES_CHECK_MAX=300        # 单轮最多体检多少个（按最久没检过的轮转）
+      - SOURCES_CONCURRENCY=3
     volumes:
       - ./data:/data
     logging:

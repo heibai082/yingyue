@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -241,6 +241,12 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   /// 上次自动同步的日期（yyyy-MM-dd，空 = 从未跑过）。
   String lastSourceSyncDay = '';
 
+  /// 上次「从 NAS 拉书源」的日期（yyyy-MM-dd，空 = 从未拉过）。
+  ///
+  /// 开了同步服务之后，书源的拉新和体检都在 NAS 上做（见 sync-server/source_daily.py），
+  /// 手机上只负责每天第一次打开时拉一次结果。
+  String lastSourcePullDay = '';
+
   /// 已经处理过的源仓库合集 id（逗号分隔，避免重复下载同一个合集）。
   String syncedHubIds = '';
 
@@ -476,6 +482,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
           // 书源自动同步
           autoSyncSources = data['autoSyncSources'] as bool? ?? true;
           lastSourceSyncDay = data['lastSourceSyncDay'] as String? ?? '';
+          lastSourcePullDay = data['lastSourcePullDay'] as String? ?? '';
           syncedHubIds = data['syncedHubIds'] as String? ?? '';
           sourceHubUrl = data['sourceHubUrl'] as String? ?? '';
           sourceHubUrls = data['sourceHubUrls'] as String? ?? '';
@@ -823,6 +830,14 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
   void setSourceSyncDay(String v) {
     if (lastSourceSyncDay == v) return;
     lastSourceSyncDay = v;
+    _saveSoon();
+    notifyListeners();
+  }
+
+  /// 记录「哪一天已经从 NAS 拉过书源」。
+  void setSourcePullDay(String v) {
+    if (lastSourcePullDay == v) return;
+    lastSourcePullDay = v;
     _saveSoon();
     notifyListeners();
   }
@@ -1215,6 +1230,7 @@ class AppPrefs extends ChangeNotifier with ReliablePersistence {
         'lastBackupAt': lastBackupAt,
         'autoSyncSources': autoSyncSources,
         'lastSourceSyncDay': lastSourceSyncDay,
+        'lastSourcePullDay': lastSourcePullDay,
         'syncedHubIds': syncedHubIds,
         'sourceHubUrl': sourceHubUrl,
         'sourceHubUrls': sourceHubUrls,

@@ -1,4 +1,4 @@
-﻿// 同步服务（0.52）：payload、按时间合并、HTTP 客户端、开关保护。
+// 同步服务（0.52）：payload、按时间合并、HTTP 客户端、开关保护。
 import 'dart:convert';
 import 'dart:io';
 
@@ -296,11 +296,82 @@ void main() {
       );
       addTearDown(sync.dispose);
       final before = sources.sources.length;
-      final added = await sync.pullSources();
-      expect(added, greaterThanOrEqualTo(1));
+      final r = await sync.pullSources();
+      expect(r.added, greaterThanOrEqualTo(1));
+      expect(r.removed, 0);
       expect(sources.sources.length, greaterThanOrEqualTo(before + 1));
       expect(
         sources.sources.any((s) => s.bookSourceUrl == 'https://a'),
+        isTrue,
+      );
+    });
+
+    test('拉书源：服务端带 removedAt 的条目在本地移除（NAS 体检结论）', () async {
+      final sources = SourceStore(dirsOverride: dirs);
+      await sources.load();
+      addTearDown(sources.dispose);
+      sources.addAll([
+        BookSource(bookSourceUrl: 'https://dead', bookSourceName: '死源'),
+        BookSource(bookSourceUrl: 'https://ok', bookSourceName: '好源'),
+      ]);
+      prefs.setSyncConfig(
+        baseUrl: 'http://srv:8090',
+        token: 't',
+        enabled: true,
+      );
+      final sync = SyncService(
+        prefs: prefs,
+        store: store,
+        sources: sources,
+        client: SyncClient(
+          baseUrl: 'http://srv:8090',
+          token: 't',
+          client: MockClient((req) async {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'items': [
+                    {
+                      'bookSourceName': '死源',
+                      'bookSourceUrl': 'https://dead',
+                      'healthFailCount': 2,
+                      'healthCheckedAt': 1000,
+                      'removedAt': 1000,
+                      'removedReason': '连续 2 次体检失败：超时',
+                    },
+                    {
+                      'bookSourceName': '好源',
+                      'bookSourceUrl': 'https://ok',
+                      'healthCheckedAt': 1000,
+                    },
+                  ],
+                }),
+              ),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        ),
+      );
+      addTearDown(sync.dispose);
+
+      final r = await sync.pullSources();
+      expect(r.removed, 1);
+      expect(
+        sources.sources.any((s) => s.bookSourceUrl == 'https://dead'),
+        isFalse,
+      );
+      expect(
+        sources.sources.any((s) => s.bookSourceUrl == 'https://ok'),
+        isTrue,
+      );
+      // 移除走的是撤销池，能在书源管理里恢复
+      final restored = sources.restoreSources([
+        BookSource(bookSourceUrl: 'https://dead', bookSourceName: '死源'),
+      ]);
+      expect(restored, greaterThanOrEqualTo(1));
+      expect(
+        sources.sources.any((s) => s.bookSourceUrl == 'https://dead'),
         isTrue,
       );
     });

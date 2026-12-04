@@ -1,7 +1,7 @@
 # 嘤阅项目交接说明（给下一个 AI）
 
-> 生成时间：2026-12-04
-> 当前版本：**App 0.67 / 同步服务 1.4**
+> 生成时间：2026-12-04（书源每日任务 1.5 更新）
+> 当前版本：**App 0.67（书源相关代码已改，待发 0.68）/ 同步服务 1.5**
 > 仓库：`D:\dev\sakura-read`（Flutter，包名 `com.operit.sakuraread`）
 > 发布仓：https://github.com/heibai082/yingyue
 
@@ -35,7 +35,13 @@
 | 0.66 | 换源不再「6 个就收工」，改搜完 + 目录验证排序 |
 | 0.67 | 书源标记支持「按书屏蔽」，换源不再出现 |
 
-### 同步服务（sync-server，1.3 → 1.4）
+### 同步服务（sync-server，1.3 → 1.5）
+
+- **1.5 · 书源每日维护**（详见 `docs/书源每日任务.md`）：NAS 每天定时「拉源仓库新合集 + 全量体检」，
+  判定沿用 App 的老规则（测试书名搜不到、连续失败 2 次），但**服务端只打 `removedAt` 标记不删条目**，
+  删源动作留在手机（可撤销）。新增 `source_hub.py` / `source_health.py` / `source_daily.py`、
+  `GET /api/sources/daily`、`POST /api/sources/daily/run`；`POST /api/sources` 改为丢弃客户端 health 字段；
+  `GET /api/sources` 合并体检结论下发。App 开了同步后不再本地拉合集/体检，只在每天首次打开时拉一次结果。
 - 多用户令牌（`SYNC_TOKENS=me:...,friend:...`），数据按用户隔离
 - 状态同步 `/api/state`（进度/书签/统计，按时间合并）
 - 章节正文/图片存储 `/api/chapters`、`/api/chapter-image`、`/api/img`
@@ -126,10 +132,11 @@ docs/                         阅读方向契约、审计、功能提案、本�
 
 ```bash
 cd D:\dev\sakura-read
-D:\dev\flutter\bin\flutter.bat test        # 724 passing（0.67）
+D:\dev\flutter\bin\flutter.bat test        # 725 passing（0.67 + 书源拉取 removedAt 测试）
 D:\dev\flutter\bin\flutter.bat analyze --no-pub   # 0 error / 0 warning
 cd sync-server
-python -m unittest test_engine.py test_extras.py  # 34 passing
+python -m unittest test_engine.py test_extras.py test_source_daily.py  # 52 passing
+python smoke_sources.py                    # 真起一次服务验路由（12 项）
 ```
 
 新增测试文件：`test/sync_test.dart`、`test/talebook_*`（见仓库）、`test/source_mark_test.dart`、`test/toc_sort_store_test.dart`、`test/js_aes_test.dart`、`sync-server/test_extras.py`。
@@ -169,6 +176,8 @@ Copy-Item build\app\outputs\flutter-apk\app-release.apk D:\share\YingYue-0.xx-ar
   - `UI_USER=admin` / `UI_PASSWORD=admin`
   - `ACCESS_CODE=yy-guest`
   - `BACKUP_KEEP=14`
+  - 书源每日任务（1.5 起）：`SOURCES_DAILY=1`、`SOURCES_DAILY_HOUR=3`、
+    `SOURCES_CHECK_MAX=300`、`SOURCES_CONCURRENCY=3`；其余见 `docs/书源每日任务.md`
 - 部署方式：
   ```bash
   cd /volume3/docker/yingyue-sync
@@ -204,7 +213,12 @@ NAS 上的运行数据（不在备份里，需要单独备份）：
 
 1. 读本文件 + `docs/阅读方向契约.md`（阅读顺序不可破坏）。
 2. `git log --oneline -20` 看最近改动；确认 `anchor-0.46` 未动。
-3. 跑 §5 的测试，确认 724 + 34 通过。
+3. 跑 §5 的测试，确认 725 + 52 通过，再跑一次 `python smoke_sources.py`。
 4. 连 NAS 确认容器 `Up (healthy)`、`/api/health` 200。
 5. 优先处理 §4 的 1/2（旧 meta 索引错位）——这是目前唯一会导致「点错章」的数据问题。
 6. 任何改动先跑全量测试，再发版；发版走 §6/§7。
+7. **1.5 已部署到 NAS（2026-12-04）**：镜像 tag 已改为 `yingyue-sync:1.5`，
+   `/api/health` 返回 1.5。回滚点：`yingyue-sync:1.4-predeploy-20261204-085552`
+   （把 compose 里 image tag 改回 1.4 再 `docker compose up -d` 即可）。
+   以后再改 `sync-server` 的三个新模块，记得 `Dockerfile` 的 COPY 要跟得上，
+   漏一个容器就 `ModuleNotFoundError` 无限重启（1.4 时踩过一次）。
