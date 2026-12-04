@@ -43,7 +43,7 @@ PORT = int(os.environ.get("PORT", "8090"))
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 
 # 版本号（workflow 会读取这个常量）
-SYNC_VERSION = "1.3"
+SYNC_VERSION = "1.4"
 USERS_DIR = os.path.join(DATA_DIR, "users")
 
 # 网页面板：账号密码登录（浏览器记住 30 天），App 仍用 Bearer 令牌
