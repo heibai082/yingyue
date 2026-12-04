@@ -47,7 +47,7 @@
 - 章节正文/图片存储 `/api/chapters`、`/api/chapter-image`、`/api/img`
 - WebDAV 子集、备份上传/下载、自动清理
 - 网页面板（macOS/iOS 风格）：书架、阅读（小说/漫画）、在线搜书、书签、统计、书源、备份、设备、我的（历史）
-- 访问码登录（`ACCESS_CODE=yy-guest`，guest 只读）、账号密码（admin/admin）
+- 访问码登录（`ACCESS_CODE=<见 NAS compose>`，guest 只读）、账号密码（`admin` / `<见 NAS compose>`）
 - OPDS 1.2 + OPDS2、单书章节 feed、整本 CBZ、单话 CBZ、EPUB（文字封面/真封面 + 分卷）
 - KOSync 进度、笔记 API、Prometheus `/metrics`、SMTP/Kindle 推送（面板配置）
 - 安全：SSRF 防护、登录限流、请求体上限、按令牌限流、图片短时签名（24h）
@@ -172,9 +172,13 @@ Copy-Item build\app\outputs\flutter-apk\app-release.apk D:\share\YingYue-0.xx-ar
 - 容器：`yingyue-sync`，端口 `8090:8090`，卷 `./data:/data`
 - 公网入口：Lucky 反代 `https://yingyue.130824.xyz:3824`（DNS 已指向新 IP）
 - compose 环境（当前）：
-  - `SYNC_TOKENS=me:yy-2b90f5c9e2ef,friend:yyf-114ae24a8e77`
-  - `UI_USER=admin` / `UI_PASSWORD=admin`
-  - `ACCESS_CODE=yy-guest`
+  - `SYNC_TOKENS=me:<见 NAS 上的 compose>`、`friend:<见 NAS 上的 compose>`
+  - `UI_USER=admin` / `UI_PASSWORD=<见 NAS 上的 compose>`
+  - `ACCESS_CODE=<见 NAS 上的 compose>`
+
+> ⚠️ 本文档在公开仓库里（`heibai082/yingyue` 是 public），**不要写真实令牌和口令**，
+> 一律用 `<见 NAS 上的 compose>` 占位。需要值时去 NAS 上
+> `/volume3/docker/yingyue-sync/docker-compose.yml` 看，或用 `docker exec` 读环境变量。
   - `BACKUP_KEEP=14`
   - 书源每日任务（1.5 起）：`SOURCES_DAILY=1`、`SOURCES_DAILY_HOUR=3`、
     `SOURCES_CHECK_MAX=300`、`SOURCES_CONCURRENCY=3`；其余见 `docs/书源每日任务.md`
